@@ -210,6 +210,7 @@ private fun PocketHostApp() {
                         onOpen = { openLocalSite(context, it) },
                         onPublish = { publishProject(it) },
                         onOpenPublic = { openPublicSite(context, it) },
+                        onSharePublic = { sharePublicSite(context, it) },
                         publishingProjectId = publishingProjectId
                     )
                     Screen.SERVER -> ServerScreen(projects, refresh,
@@ -516,7 +517,7 @@ private fun ProjectsScreen(
     onStart: (SiteProject) -> Unit, onStop: (SiteProject) -> Unit,
     onDelete: (SiteProject) -> Unit, onOpen: (SiteProject) -> Unit,
     onPublish: (SiteProject) -> Unit, onOpenPublic: (SiteProject) -> Unit,
-    publishingProjectId: String?
+    onSharePublic: (SiteProject) -> Unit, publishingProjectId: String?
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
         SectionHeader("TODOS MIS PROYECTOS")
