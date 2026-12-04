@@ -18,16 +18,18 @@ object ProjectAddress {
             .ifBlank { "sitio-web" }
     }
 
-    fun uniqueSlug(name: String, usedSlugs: Set<String>): String {
-        val base = slugify(name)
-        if (base !in usedSlugs) return base
-        var suffix = 2
-        while (true) {
-            val ending = "-$suffix"
-            val candidate = base.take(56 - ending.length).trimEnd('-') + ending
-            if (candidate !in usedSlugs) return candidate
-            suffix++
+    fun uniqueSlug(name: String, usedSlugs: Set<String>, uniqueSuffix: String): String {
+        val suffix = uniqueSuffix.lowercase().filter { it.isLetterOrDigit() }.take(6).ifBlank { "site" }
+        val ending = "-$suffix"
+        val base = slugify(name).take(56 - ending.length).trimEnd('-')
+        var candidate = base + ending
+        var counter = 2
+        while (candidate in usedSlugs) {
+            val extra = "-$counter"
+            candidate = base.take(56 - ending.length - extra.length).trimEnd('-') + ending + extra
+            counter++
         }
+        return candidate
     }
 
     fun workerName(slug: String): String = (PREFIX + slug).take(63).trim('-')
