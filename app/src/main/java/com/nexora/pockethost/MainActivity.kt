@@ -2,31 +2,34 @@ package com.nexora.pockethost
 
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -34,10 +37,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val Navy = Color(0xFF0B1220)
-private val Panel = Color(0xFF141F32)
-private val Blue = Color(0xFF2F80ED)
-private val Muted = Color(0xFF9AA9BD)
+private val Bg = Color(0xFF090817)
+private val Panel = Color(0xFF17162E)
+private val PanelAlt = Color(0xFF211A3B)
+private val Purple = Color(0xFFA855F7)
+private val Cyan = Color(0xFF22D3EE)
+private val Muted = Color(0xFFAAA8C8)
+private val Green = Color(0xFF6EE7B7)
+private val Danger = Color(0xFFFF8585)
+
+private enum class Screen(val label: String) {
+    HOME("Inicio"), PROJECTS("Proyectos"), SERVER("Servidor"), PUBLISH("Publicar"), SETTINGS("Ajustes")
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,12 +64,14 @@ private fun PocketHostApp() {
     val store = remember { ProjectStore(context) }
     val scope = rememberCoroutineScope()
     var projects by remember { mutableStateOf(store.load()) }
+    var screen by remember { mutableStateOf(Screen.HOME) }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
+    var deleteTarget by remember { mutableStateOf<SiteProject?>(null) }
 
     DisposableEffect(Unit) {
-        val mainHandler = Handler(Looper.getMainLooper())
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         HostingRegistry.setListener { mainHandler.post { refresh++ } }
         onDispose { HostingRegistry.setListener(null) }
     }
@@ -72,148 +85,424 @@ private fun PocketHostApp() {
                 }
                 projects = projects + project
                 store.save(projects)
-                message = "Página importada correctamente."
+                screen = Screen.PROJECTS
+                message = "Página importada correctamente. Ya puedes iniciar el servidor."
             } catch (e: Exception) {
                 message = e.message ?: "No se pudo importar el ZIP."
             } finally { busy = false }
         }
     }
 
-    MaterialTheme(colorScheme = darkColorScheme(primary = Blue, background = Navy, surface = Panel)) {
-        Scaffold(containerColor = Navy) { padding ->
-            Column(
-                Modifier.fillMaxSize().padding(padding).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("NEXORA", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
-                        Text("PocketHost", color = Color.White, fontSize = 29.sp, fontWeight = FontWeight.Bold)
-                        Text("Tu teléfono. Tu servidor web.", color = Muted, fontSize = 13.sp)
-                    }
-                    Surface(color = Panel, shape = RoundedCornerShape(16.dp)) {
-                        Icon(Icons.Default.Language, null, tint = Blue, modifier = Modifier.padding(15.dp).size(30.dp))
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Metric("PROYECTOS", projects.size.toString(), Modifier.weight(1f))
-                    Metric("ACTIVOS", projects.count { HostingRegistry.isRunning(it.id) }.toString(), Modifier.weight(1f))
-                }
-                Button(
-                    onClick = { picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().height(54.dp),
-                    shape = RoundedCornerShape(15.dp)
-                ) {
-                    Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp))
-                    Text(if (busy) "IMPORTANDO..." else "IMPORTAR PÁGINA WEB (ZIP)")
-                }
-                Text("MIS PROYECTOS", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                if (projects.isEmpty()) {
-                    Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.Language, null, tint = Blue, modifier = Modifier.size(38.dp))
-                            Spacer(Modifier.height(10.dp))
-                            Text("Todavía no tienes páginas", color = Color.White, fontWeight = FontWeight.SemiBold)
-                            Text("Importa un ZIP que contenga index.html", color = Muted, fontSize = 12.sp)
+    fun importZip() {
+        picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+    }
+
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = Purple, secondary = Cyan, background = Bg, surface = Panel,
+            onPrimary = Color.White, onBackground = Color.White, onSurface = Color.White
+        )
+    ) {
+        Scaffold(
+            containerColor = Bg,
+            bottomBar = {
+                NavigationBar(containerColor = Color(0xFF111025), contentColor = Muted) {
+                    listOf(Screen.HOME, Screen.PROJECTS, Screen.SERVER, Screen.SETTINGS).forEach { item ->
+                        val icon = when (item) {
+                            Screen.HOME -> Icons.Default.Home
+                            Screen.PROJECTS -> Icons.Default.Folder
+                            Screen.SERVER -> Icons.Default.Dns
+                            else -> Icons.Default.Settings
                         }
-                    }
-                } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(projects, key = { it.id }) { project ->
-                            val running = HostingRegistry.isRunning(project.id)
-                            val error = HostingRegistry.error(project.id)
-                            ProjectCard(
-                                project, running, error,
-                                onStart = {
-                                    val intent = Intent(context, HostingService::class.java).apply {
-                                        action = HostingService.START
-                                        putExtra(HostingService.EXTRA_ID, project.id)
-                                        putExtra(HostingService.EXTRA_NAME, project.name)
-                                        putExtra(HostingService.EXTRA_PORT, project.port)
-                                    }
-                                    if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
-                                    refresh++
-                                },
-                                onStop = {
-                                    context.startService(Intent(context, HostingService::class.java).apply {
-                                        action = HostingService.STOP
-                                        putExtra(HostingService.EXTRA_ID, project.id)
-                                    })
-                                    refresh++
-                                },
-                                onDelete = {
-                                    HostingRegistry.stop(project.id)
-                                    File(context.filesDir, "sites/${project.id}").deleteRecursively()
-                                    projects = projects.filterNot { it.id == project.id }
-                                    store.save(projects)
-                                    refresh++
-                                }
+                        NavigationBarItem(
+                            selected = screen == item,
+                            onClick = { screen = item },
+                            icon = { Icon(icon, contentDescription = item.label) },
+                            label = { Text(item.label, fontSize = 10.sp) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Cyan, selectedTextColor = Color(0xFFE9D5FF),
+                                indicatorColor = PanelAlt, unselectedIconColor = Muted, unselectedTextColor = Muted
                             )
-                        }
+                        )
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                Text("FASE 1 · SERVIDOR LOCAL · PUBLICACIÓN INTERNET EN FASE 2", color = Muted, fontSize = 10.sp)
+            },
+            snackbarHost = { SnackbarHost(remember { SnackbarHostState() }) }
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding)
+                    .background(Brush.verticalGradient(listOf(Color(0xFF17102C), Bg, Bg)))
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("N E X O R A", color = Color(0xFFD8B4FE), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("PocketHost", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Surface(color = PanelAlt, shape = CircleShape) {
+                        Icon(Icons.Default.WifiTethering, null, tint = Cyan, modifier = Modifier.padding(11.dp).size(21.dp))
+                    }
+                }
+
+                when (screen) {
+                    Screen.HOME -> HomeScreen(
+                        projects = projects, refresh = refresh, busy = busy,
+                        onImport = ::importZip, onProjects = { screen = Screen.PROJECTS },
+                        onServer = { screen = Screen.SERVER },
+                        onStart = { startProject(context, it); refresh++ },
+                        onStop = { stopProject(context, it); refresh++ },
+                        onDelete = { deleteTarget = it },
+                        onOpen = { openLocalSite(context, it) }
+                    )
+                    Screen.PROJECTS -> ProjectsScreen(
+                        projects = projects, refresh = refresh, busy = busy,
+                        onImport = ::importZip,
+                        onStart = { startProject(context, it); refresh++ },
+                        onStop = { stopProject(context, it); refresh++ },
+                        onDelete = { deleteTarget = it },
+                        onOpen = { openLocalSite(context, it) }
+                    )
+                    Screen.SERVER -> ServerScreen(projects, refresh,
+                        onStart = { startProject(context, it); refresh++ },
+                        onStop = { stopProject(context, it); refresh++ },
+                        onOpen = { openLocalSite(context, it) })
+                    Screen.PUBLISH -> PublishScreen()
+                    Screen.SETTINGS -> SettingsScreen()
+                }
             }
         }
-        if (refresh >= 0) { /* fuerza recomposición del estado de servidores */ }
+
+        if (deleteTarget != null) {
+            AlertDialog(
+                onDismissRequest = { deleteTarget = null },
+                title = { Text("Eliminar proyecto") },
+                text = { Text("Se eliminarán los archivos importados de ${deleteTarget?.name}. Esta acción no se puede deshacer.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val target = deleteTarget!!
+                        HostingRegistry.stop(target.id)
+                        File(context.filesDir, "sites/${target.id}").deleteRecursively()
+                        projects = projects.filterNot { it.id == target.id }
+                        store.save(projects)
+                        deleteTarget = null
+                        refresh++
+                    }) { Text("ELIMINAR", color = Danger) }
+                },
+                dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("CANCELAR") } },
+                containerColor = Panel
+            )
+        }
         message?.let { msg ->
             AlertDialog(
                 onDismissRequest = { message = null },
                 confirmButton = { TextButton(onClick = { message = null }) { Text("ACEPTAR") } },
-                title = { Text("Nexora PocketHost") },
-                text = { Text(msg) }
+                title = { Text("Nexora PocketHost") }, text = { Text(msg) }, containerColor = Panel
             )
         }
     }
 }
 
+private fun startProject(context: android.content.Context, project: SiteProject) {
+    val intent = Intent(context, HostingService::class.java).apply {
+        action = HostingService.START
+        putExtra(HostingService.EXTRA_ID, project.id)
+        putExtra(HostingService.EXTRA_NAME, project.name)
+        putExtra(HostingService.EXTRA_PORT, project.port)
+    }
+    try {
+        context.startForegroundService(intent)
+    } catch (e: Exception) {
+        Toast.makeText(context, e.message ?: "No se pudo iniciar el servidor", Toast.LENGTH_LONG).show()
+    }
+}
+
+private fun stopProject(context: android.content.Context, project: SiteProject) {
+    context.startService(Intent(context, HostingService::class.java).apply {
+        action = HostingService.STOP
+        putExtra(HostingService.EXTRA_ID, project.id)
+    })
+}
+
+private fun openLocalSite(context: android.content.Context, project: SiteProject) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:${project.port}")))
+    } catch (_: Exception) {
+        Toast.makeText(context, "No hay navegador disponible", Toast.LENGTH_SHORT).show()
+    }
+}
+
 @Composable
-private fun Metric(label: String, value: String, modifier: Modifier = Modifier) {
-    Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = modifier) {
-        Column(Modifier.padding(16.dp)) {
-            Text(label, color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Text(value, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+private fun HomeScreen(
+    projects: List<SiteProject>, refresh: Int, busy: Boolean,
+    onImport: () -> Unit, onProjects: () -> Unit, onServer: () -> Unit,
+    onStart: (SiteProject) -> Unit, onStop: (SiteProject) -> Unit,
+    onDelete: (SiteProject) -> Unit, onOpen: (SiteProject) -> Unit
+) {
+    val active = projects.count { HostingRegistry.isRunning(it.id) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 5.dp)) {
+        HeroCard()
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricCard("PROYECTOS", projects.size.toString(), Icons.Default.Folder, Modifier.weight(1f))
+            MetricCard("EN LÍNEA", active.toString(), Icons.Default.Wifi, Modifier.weight(1f))
+            MetricCard("FASE", "01", Icons.Default.RocketLaunch, Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(15.dp))
+        Surface(
+            onClick = onImport, enabled = !busy,
+            color = PanelAlt, shape = RoundedCornerShape(18.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF8055AD)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(listOf(Purple, Cyan))), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.FolderZip, null, tint = Bg, modifier = Modifier.size(27.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(if (busy) "Importando ZIP..." else "Importar página web", fontWeight = FontWeight.Bold)
+                    Text("HTML · CSS · JavaScript · Imágenes", color = Muted, fontSize = 11.sp)
+                }
+                Icon(Icons.Default.AddCircle, null, tint = Cyan, modifier = Modifier.size(27.dp))
+            }
+        }
+        SectionHeader("MIS PROYECTOS", "VER TODOS", onProjects)
+        if (projects.isEmpty()) EmptyProjects()
+        else projects.take(2).forEach { project ->
+            ProjectCard(project, HostingRegistry.isRunning(project.id), HostingRegistry.error(project.id),
+                onStart = { onStart(project) }, onStop = { onStop(project) },
+                onDelete = { onDelete(project) }, onOpen = { onOpen(project) })
+        }
+        Surface(color = Color(0xFF14243A), shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth().padding(top = 7.dp, bottom = 20.dp)) {
+            Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.CloudQueue, null, tint = Cyan, modifier = Modifier.size(26.dp))
+                Spacer(Modifier.width(11.dp))
+                Column {
+                    Text("Publicación en Internet", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("Cloudflare Tunnel · Próxima fase", color = Muted, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroCard() {
+    Row(
+        Modifier.fillMaxWidth().shadow(10.dp, RoundedCornerShape(25.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF351A52), Color(0xFF1C2042), Color(0xFF10364A))), RoundedCornerShape(25.dp))
+            .padding(start = 18.dp, top = 20.dp, bottom = 18.dp, end = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("TU SERVIDOR, EN TU BOLSILLO", color = Color(0xFFE9D5FF), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            Text("Nexora\nPocketHost", color = Color.White, fontSize = 28.sp, lineHeight = 31.sp, fontWeight = FontWeight.ExtraBold)
+            Text("Tu teléfono. Tu servidor web.", color = Color(0xFFD0CBE4), fontSize = 11.sp)
+            Spacer(Modifier.height(9.dp))
+            Surface(color = Color(0x664B2C69), shape = CircleShape) {
+                Text("PURPLE NEBULA", color = Color(0xFFE9D5FF), fontSize = 8.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp), fontWeight = FontWeight.Bold)
+            }
+        }
+        NexoMascot(Modifier.width(112.dp).height(126.dp))
+    }
+}
+
+@Composable
+private fun NexoMascot(modifier: Modifier = Modifier) {
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(105.dp).clip(CircleShape).background(Brush.radialGradient(listOf(Color(0x6655DDF7), Color.Transparent))))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(10.dp).height(37.dp).clip(RoundedCornerShape(8.dp)).background(Cyan))
+            Spacer(Modifier.width(3.dp))
+            Box(
+                Modifier.width(83.dp).height(104.dp).shadow(12.dp, RoundedCornerShape(29.dp))
+                    .background(Brush.linearGradient(listOf(Color.White, Color(0xFFB9C4E8), Color(0xFF777CA8))), RoundedCornerShape(29.dp))
+                    .padding(9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).background(Brush.linearGradient(listOf(Color(0xFF070B20), Color(0xFF1B2147))))) {
+                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(width = 10.dp, height = 16.dp).clip(CircleShape).background(Cyan).shadow(5.dp, CircleShape))
+                        Spacer(Modifier.width(14.dp))
+                        Box(Modifier.size(width = 10.dp, height = 16.dp).clip(CircleShape).background(Cyan).shadow(5.dp, CircleShape))
+                    }
+                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 13.dp).width(18.dp).height(4.dp).clip(CircleShape).background(Purple))
+                }
+            }
+            Spacer(Modifier.width(3.dp))
+            Box(Modifier.width(10.dp).height(37.dp).clip(RoundedCornerShape(8.dp)).background(Brush.verticalGradient(listOf(Cyan, Purple))))
+        }
+    }
+}
+
+@Composable
+private fun MetricCard(label: String, value: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier) {
+    Surface(color = Panel, shape = RoundedCornerShape(17.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)), modifier = modifier) {
+        Column(Modifier.padding(12.dp)) {
+            Icon(icon, null, tint = Cyan, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.height(8.dp))
+            Text(value, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+            Text(label, color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String, action: String? = null, onAction: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().padding(top = 21.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = Color(0xFFE6E0F7), fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+        if (action != null && onAction != null) Text(action, color = Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable(onClick = onAction))
+    }
+}
+
+@Composable
+private fun ProjectsScreen(
+    projects: List<SiteProject>, refresh: Int, busy: Boolean, onImport: () -> Unit,
+    onStart: (SiteProject) -> Unit, onStop: (SiteProject) -> Unit,
+    onDelete: (SiteProject) -> Unit, onOpen: (SiteProject) -> Unit
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+        SectionHeader("TODOS MIS PROYECTOS")
+        Button(onClick = onImport, enabled = !busy, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple), shape = RoundedCornerShape(14.dp)) {
+            Icon(Icons.Default.Add, null); Spacer(Modifier.width(7.dp)); Text(if (busy) "IMPORTANDO..." else "IMPORTAR ARCHIVO ZIP")
+        }
+        Spacer(Modifier.height(12.dp))
+        if (projects.isEmpty()) EmptyProjects()
+        else LazyColumn(verticalArrangement = Arrangement.spacedBy(11.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+            items(projects, key = { it.id }) { project ->
+                ProjectCard(project, HostingRegistry.isRunning(project.id), HostingRegistry.error(project.id),
+                    onStart = { onStart(project) }, onStop = { onStop(project) },
+                    onDelete = { onDelete(project) }, onOpen = { onOpen(project) })
+            }
         }
     }
 }
 
 @Composable
 private fun ProjectCard(
-    project: SiteProject,
-    running: Boolean,
-    error: String?,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-    onDelete: () -> Unit
+    project: SiteProject, running: Boolean, error: String?,
+    onStart: () -> Unit, onStop: () -> Unit, onDelete: () -> Unit, onOpen: () -> Unit
 ) {
-    Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Surface(color = Panel, shape = RoundedCornerShape(19.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)), modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(color = Color(0xFF1D3554), shape = RoundedCornerShape(12.dp)) {
-                    Icon(Icons.Default.Language, null, tint = Blue, modifier = Modifier.padding(11.dp))
+                Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(listOf(Color(0xFF1A426A), Color(0xFF57317C)))), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Language, null, tint = Cyan, modifier = Modifier.size(26.dp))
                 }
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(project.name, color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(project.name, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("Puerto ${project.port}", color = Muted, fontSize = 11.sp)
                 }
-                Text(if (running) "EN LÍNEA" else "DETENIDO",
-                    color = if (running) Color(0xFF65D6A5) else Color(0xFFFFBE83),
-                    fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Surface(color = if (running) Color(0xFF123B35) else Color(0xFF382447), shape = CircleShape) {
+                    Text(if (running) "EN LÍNEA" else "DETENIDO", color = if (running) Green else Color(0xFFE9B9FF), fontSize = 8.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                }
             }
-            Text("http://127.0.0.1:${project.port}", color = Muted, fontSize = 12.sp)
-            if (error != null) Text(error, color = Color(0xFFFF8585), fontSize = 11.sp)
+            Text("http://127.0.0.1:${project.port}", color = Muted, fontSize = 11.sp)
+            if (error != null) Text(error, color = Danger, fontSize = 11.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = if (running) onStop else onStart, modifier = Modifier.weight(1f)) {
-                    Icon(if (running) Icons.Default.Stop else Icons.Default.PlayArrow, null)
-                    Spacer(Modifier.width(5.dp)); Text(if (running) "DETENER" else "INICIAR")
+                Button(onClick = if (running) onStop else onStart, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = if (running) Color(0xFF4A315F) else Purple), shape = RoundedCornerShape(12.dp)) {
+                    Icon(if (running) Icons.Default.Stop else Icons.Default.PlayArrow, null); Spacer(Modifier.width(5.dp)); Text(if (running) "DETENER" else "INICIAR")
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "Eliminar proyecto", tint = Color(0xFFFF8585))
+                OutlinedButton(onClick = onOpen, shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Icon(Icons.Default.OpenInBrowser, null) }
+                IconButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, "Eliminar", tint = Danger) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerScreen(projects: List<SiteProject>, refresh: Int, onStart: (SiteProject) -> Unit, onStop: (SiteProject) -> Unit, onOpen: (SiteProject) -> Unit) {
+    val active = projects.filter { HostingRegistry.isRunning(it.id) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
+        HeroCard()
+        SectionHeader("CENTRO DE SERVIDOR")
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text(if (active.isEmpty()) "SERVIDOR DETENIDO" else "${active.size} SERVIDOR(ES) EN LÍNEA", color = if (active.isEmpty()) Color(0xFFE9B9FF) else Green, fontWeight = FontWeight.Bold)
+                Text("Los servidores funcionan localmente en este teléfono.", color = Muted, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                Text("Dirección local: http://127.0.0.1", color = Cyan, fontSize = 12.sp)
+            }
+        }
+        SectionHeader("PROYECTOS ALOJADOS")
+        if (projects.isEmpty()) EmptyProjects() else projects.forEach { p ->
+            ProjectCard(p, HostingRegistry.isRunning(p.id), HostingRegistry.error(p.id),
+                onStart = { onStart(p) }, onStop = { onStop(p) }, onDelete = {}, onOpen = { onOpen(p) })
+        }
+    }
+}
+
+@Composable
+private fun PublishScreen() {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
+        HeroCard()
+        SectionHeader("PUBLICACIÓN EN INTERNET")
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(17.dp)) {
+                Icon(Icons.Default.CloudQueue, null, tint = Cyan, modifier = Modifier.size(32.dp))
+                Spacer(Modifier.height(10.dp))
+                Text("Cloudflare Tunnel", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text("Conectaremos tu servidor local con un dominio HTTPS para acceder desde otros países, sin abrir puertos del router.", color = Muted, fontSize = 12.sp)
+                Spacer(Modifier.height(12.dp))
+                Surface(color = Color(0xFF382447), shape = CircleShape) {
+                    Text("PRÓXIMA FASE · NO CONECTADO", color = Color(0xFFE9B9FF), fontSize = 9.sp, modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp), fontWeight = FontWeight.Bold)
                 }
             }
+        }
+        SectionHeader("SEGURIDAD PREVISTA")
+        listOf("Conexión HTTPS", "Autenticación y control de acceso", "Túnel sin puertos públicos abiertos").forEach {
+            Row(Modifier.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Shield, null, tint = Green, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(9.dp)); Text(it, color = Color.White, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen() {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
+        SectionHeader("AJUSTES")
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                SettingRow("Apariencia", "Purple Nebula · Oscuro", Icons.Default.DarkMode)
+                HorizontalDivider(color = Color(0xFF302A50))
+                SettingRow("Mascota", "Nexo · Asistente visual", Icons.Default.SmartToy)
+                HorizontalDivider(color = Color(0xFF302A50))
+                SettingRow("Seguridad", "Permisos y protección local", Icons.Default.Security)
+                HorizontalDivider(color = Color(0xFF302A50))
+                SettingRow("Versión", "0.2.0 · Vista previa de diseño", Icons.Default.Info)
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        Text("NEXORA DIGITAL", color = Color(0xFFD8B4FE), fontWeight = FontWeight.Bold, letterSpacing = 2.sp, fontSize = 10.sp)
+        Text("Tu teléfono. Tu servidor web.", color = Muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun SettingRow(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = Cyan, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text(subtitle, color = Muted, fontSize = 10.sp)
+        }
+    }
+}
+
+@Composable
+private fun EmptyProjects() {
+    Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Default.FolderOff, null, tint = Purple, modifier = Modifier.size(36.dp))
+            Spacer(Modifier.height(9.dp))
+            Text("Todavía no tienes páginas", color = Color.White, fontWeight = FontWeight.SemiBold)
+            Text("Importa un ZIP que contenga index.html en la raíz.", color = Muted, fontSize = 11.sp)
         }
     }
 }
