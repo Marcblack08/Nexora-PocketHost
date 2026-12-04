@@ -107,11 +107,12 @@ private fun PocketHostApp() {
             containerColor = Bg,
             bottomBar = {
                 NavigationBar(containerColor = Color(0xFF111025), contentColor = Muted) {
-                    listOf(Screen.HOME, Screen.PROJECTS, Screen.SERVER, Screen.SETTINGS).forEach { item ->
+                    listOf(Screen.HOME, Screen.PROJECTS, Screen.SERVER, Screen.PUBLISH, Screen.SETTINGS).forEach { item ->
                         val icon = when (item) {
                             Screen.HOME -> Icons.Default.Home
                             Screen.PROJECTS -> Icons.Default.Folder
                             Screen.SERVER -> Icons.Default.Dns
+                            Screen.PUBLISH -> Icons.Default.CloudUpload
                             else -> Icons.Default.Settings
                         }
                         NavigationBarItem(
@@ -383,7 +384,7 @@ private fun ProjectsScreen(
 @Composable
 private fun ProjectCard(
     project: SiteProject, running: Boolean, error: String?,
-    onStart: () -> Unit, onStop: () -> Unit, onDelete: () -> Unit, onOpen: () -> Unit
+    onStart: () -> Unit, onStop: () -> Unit, onDelete: (() -> Unit)?, onOpen: () -> Unit
 ) {
     Surface(color = Panel, shape = RoundedCornerShape(19.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)), modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -407,7 +408,7 @@ private fun ProjectCard(
                     Icon(if (running) Icons.Default.Stop else Icons.Default.PlayArrow, null); Spacer(Modifier.width(5.dp)); Text(if (running) "DETENER" else "INICIAR")
                 }
                 OutlinedButton(onClick = onOpen, shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Icon(Icons.Default.OpenInBrowser, null) }
-                IconButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, "Eliminar", tint = Danger) }
+                if (onDelete != null) IconButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, "Eliminar", tint = Danger) }
             }
         }
     }
@@ -430,7 +431,7 @@ private fun ServerScreen(projects: List<SiteProject>, refresh: Int, onStart: (Si
         SectionHeader("PROYECTOS ALOJADOS")
         if (projects.isEmpty()) EmptyProjects() else projects.forEach { p ->
             ProjectCard(p, HostingRegistry.isRunning(p.id), HostingRegistry.error(p.id),
-                onStart = { onStart(p) }, onStop = { onStop(p) }, onDelete = {}, onOpen = { onOpen(p) })
+                onStart = { onStart(p) }, onStop = { onStop(p) }, onDelete = null, onOpen = { onOpen(p) })
         }
     }
 }
