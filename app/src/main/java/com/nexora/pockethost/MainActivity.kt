@@ -198,6 +198,7 @@ private fun PocketHostApp() {
                         onOpen = { openLocalSite(context, it) },
                         onPublish = { publishProject(it) },
                         onOpenPublic = { openPublicSite(context, it) },
+                        onSharePublic = { sharePublicSite(context, it) },
                         publishingProjectId = publishingProjectId
                     )
                     Screen.PROJECTS -> ProjectsScreen(
@@ -221,6 +222,7 @@ private fun PocketHostApp() {
                         publishingProjectId = publishingProjectId,
                         onPublish = { publishProject(it) },
                         onOpenPublic = { openPublicSite(context, it) },
+                        onSharePublic = { sharePublicSite(context, it) },
                         onGoSettings = { screen = Screen.SETTINGS }
                     )
                     Screen.SETTINGS -> SettingsScreen(
@@ -364,6 +366,19 @@ private fun openPublicSite(context: android.content.Context, project: SiteProjec
     }
 }
 
+private fun sharePublicSite(context: android.content.Context, project: SiteProject) {
+    if (!project.published) {
+        Toast.makeText(context, "Primero publica el proyecto en Cloudflare.", Toast.LENGTH_LONG).show()
+        return
+    }
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, project.name)
+        putExtra(Intent.EXTRA_TEXT, project.publicUrl)
+    }
+    context.startActivity(Intent.createChooser(send, "Compartir página web"))
+}
+
 @Composable
 private fun HomeScreen(
     projects: List<SiteProject>, refresh: Int, busy: Boolean,
@@ -371,7 +386,7 @@ private fun HomeScreen(
     onStart: (SiteProject) -> Unit, onStop: (SiteProject) -> Unit,
     onDelete: (SiteProject) -> Unit, onOpen: (SiteProject) -> Unit,
     onPublish: (SiteProject) -> Unit, onOpenPublic: (SiteProject) -> Unit,
-    publishingProjectId: String?
+    onSharePublic: (SiteProject) -> Unit, publishingProjectId: String?
 ) {
     val active = projects.count { HostingRegistry.isRunning(it.id) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 5.dp)) {
@@ -409,6 +424,7 @@ private fun HomeScreen(
                 onStart = { onStart(project) }, onStop = { onStop(project) },
                 onDelete = { onDelete(project) }, onOpen = { onOpen(project) },
                 onPublish = { onPublish(project) }, onOpenPublic = { onOpenPublic(project) },
+                onSharePublic = { onSharePublic(project) },
                 publishing = publishingProjectId == project.id
             )
         }
@@ -516,6 +532,7 @@ private fun ProjectsScreen(
                     onStart = { onStart(project) }, onStop = { onStop(project) },
                     onDelete = { onDelete(project) }, onOpen = { onOpen(project) },
                     onPublish = { onPublish(project) }, onOpenPublic = { onOpenPublic(project) },
+                    onSharePublic = { onSharePublic(project) },
                     publishing = publishingProjectId == project.id
                 )
             }
@@ -528,7 +545,8 @@ private fun ProjectCard(
     project: SiteProject, running: Boolean, error: String?,
     onStart: () -> Unit, onStop: () -> Unit, onDelete: (() -> Unit)?,
     onOpen: () -> Unit, onPublish: (() -> Unit)? = null,
-    onOpenPublic: (() -> Unit)? = null, publishing: Boolean = false
+    onOpenPublic: (() -> Unit)? = null, onSharePublic: (() -> Unit)? = null,
+    publishing: Boolean = false
 ) {
     Surface(color = Panel, shape = RoundedCornerShape(19.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)), modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -592,6 +610,11 @@ private fun ProjectCard(
                             Icon(Icons.Default.Language, null, tint = Cyan)
                         }
                     }
+                    if (project.published && onSharePublic != null) {
+                        OutlinedButton(onClick = onSharePublic, shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
+                            Icon(Icons.Default.Share, null, tint = Cyan)
+                        }
+                    }
                 }
             }
         }
@@ -627,6 +650,7 @@ private fun PublishScreen(
     publishingProjectId: String?,
     onPublish: (SiteProject) -> Unit,
     onOpenPublic: (SiteProject) -> Unit,
+    onSharePublic: (SiteProject) -> Unit,
     onGoSettings: () -> Unit
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
@@ -694,6 +718,9 @@ private fun PublishScreen(
                             if (project.published) {
                                 OutlinedButton(onClick = { onOpenPublic(project) }, shape = RoundedCornerShape(11.dp)) {
                                     Icon(Icons.Default.OpenInBrowser, null, tint = Cyan)
+                                }
+                                OutlinedButton(onClick = { onSharePublic(project) }, shape = RoundedCornerShape(11.dp)) {
+                                    Icon(Icons.Default.Share, null, tint = Cyan)
                                 }
                             }
                         }
