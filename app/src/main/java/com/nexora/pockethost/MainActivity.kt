@@ -103,7 +103,38 @@ private fun PocketHostApp() {
     }
 
     fun importZip() {
-        picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+        projectNameInput = ""
+        showNameDialog = true
+    }
+
+    fun publishProject(project: SiteProject) {
+        val token = CloudflareTokenStore.load(context)
+        if (token.isNullOrBlank()) {
+            screen = Screen.SETTINGS
+            message = "Configura primero tu token de Cloudflare en Ajustes."
+            return
+        }
+        scope.launch {
+            publishingProjectId = project.id
+            try {
+                val url = withContext(Dispatchers.IO) {
+                    CloudflarePublisher.publish(
+                        project,
+                        File(context.filesDir, "sites/${project.id}"),
+                        token
+                    )
+                }
+                projects = projects.map { item ->
+                    if (item.id == project.id) item.copy(published = true) else item
+                }
+                store.save(projects)
+                message = "Página publicada correctamente.\\n$url"
+            } catch (e: Exception) {
+                message = e.message ?: "No se pudo publicar el proyecto en Cloudflare."
+            } finally {
+                publishingProjectId = null
+            }
+        }
     }
 
     MaterialTheme(
