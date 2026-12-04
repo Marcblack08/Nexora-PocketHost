@@ -206,7 +206,10 @@ private fun PocketHostApp() {
                         onStart = { startProject(context, it); refresh++ },
                         onStop = { stopProject(context, it); refresh++ },
                         onDelete = { deleteTarget = it },
-                        onOpen = { openLocalSite(context, it) }
+                        onOpen = { openLocalSite(context, it) },
+                        onPublish = { publishProject(it) },
+                        onOpenPublic = { openPublicSite(context, it) },
+                        publishingProjectId = publishingProjectId
                     )
                     Screen.SERVER -> ServerScreen(projects, refresh,
                         onStart = { startProject(context, it); refresh++ },
@@ -344,6 +347,17 @@ private fun stopProject(context: android.content.Context, project: SiteProject) 
 private fun openLocalSite(context: android.content.Context, project: SiteProject) {
     try {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:${project.port}")))
+    } catch (_: Exception) {
+        Toast.makeText(context, "No hay navegador disponible", Toast.LENGTH_SHORT).show()
+    }
+}
+private fun openPublicSite(context: android.content.Context, project: SiteProject) {
+    if (!project.published) {
+        Toast.makeText(context, "Primero publica el proyecto en Cloudflare.", Toast.LENGTH_LONG).show()
+        return
+    }
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(project.publicUrl)))
     } catch (_: Exception) {
         Toast.makeText(context, "No hay navegador disponible", Toast.LENGTH_SHORT).show()
     }
