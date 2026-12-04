@@ -4,6 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -54,6 +56,12 @@ private fun PocketHostApp() {
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(Unit) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        HostingRegistry.setListener { mainHandler.post { refresh++ } }
+        onDispose { HostingRegistry.setListener(null) }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {
@@ -114,8 +122,9 @@ private fun PocketHostApp() {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(projects, key = { it.id }) { project ->
                             val running = HostingRegistry.isRunning(project.id)
+                            val error = HostingRegistry.error(project.id)
                             ProjectCard(
-                                project, running,
+                                project, running, error,
                                 onStart = {
                                     val intent = Intent(context, HostingService::class.java).apply {
                                         action = HostingService.START
@@ -174,6 +183,7 @@ private fun Metric(label: String, value: String, modifier: Modifier = Modifier) 
 private fun ProjectCard(
     project: SiteProject,
     running: Boolean,
+    error: String?,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onDelete: () -> Unit
@@ -194,6 +204,7 @@ private fun ProjectCard(
                     fontSize = 9.sp, fontWeight = FontWeight.Bold)
             }
             Text("http://127.0.0.1:${project.port}", color = Muted, fontSize = 12.sp)
+            if (error != null) Text(error, color = Color(0xFFFF8585), fontSize = 11.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = if (running) onStop else onStart, modifier = Modifier.weight(1f)) {
                     Icon(if (running) Icons.Default.Stop else Icons.Default.PlayArrow, null)
