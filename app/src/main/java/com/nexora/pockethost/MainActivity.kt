@@ -289,12 +289,13 @@ private fun PocketHostApp() {
                             modifier = Modifier.fillMaxWidth()
                         )
                         if (projectNameInput.isNotBlank()) {
-                            val slug = ProjectAddress.slugify(projectNameInput)
+                            val slug = ProjectAddress.slugify(projectNameInput).take(50)
                             Text(
-                                "https://nexora-$slug.${ProjectAddress.ACCOUNT_SUBDOMAIN}.workers.dev",
+                                "https://nexora-$slug-xxxx.${ProjectAddress.ACCOUNT_SUBDOMAIN}.workers.dev",
                                 color = Cyan,
                                 fontSize = 10.sp
                             )
+                            Text("El código final se genera automáticamente al importar.", color = Muted, fontSize = 9.sp)
                         }
                     }
                 },
