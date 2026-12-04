@@ -354,7 +354,9 @@ private fun HomeScreen(
     projects: List<SiteProject>, refresh: Int, busy: Boolean,
     onImport: () -> Unit, onProjects: () -> Unit, onServer: () -> Unit,
     onStart: (SiteProject) -> Unit, onStop: (SiteProject) -> Unit,
-    onDelete: (SiteProject) -> Unit, onOpen: (SiteProject) -> Unit
+    onDelete: (SiteProject) -> Unit, onOpen: (SiteProject) -> Unit,
+    onPublish: (SiteProject) -> Unit, onOpenPublic: (SiteProject) -> Unit,
+    publishingProjectId: String?
 ) {
     val active = projects.count { HostingRegistry.isRunning(it.id) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 5.dp)) {
@@ -363,7 +365,7 @@ private fun HomeScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricCard("PROYECTOS", projects.size.toString(), Icons.Default.Folder, Modifier.weight(1f))
             MetricCard("EN LÍNEA", active.toString(), Icons.Default.Wifi, Modifier.weight(1f))
-            MetricCard("FASE", "01", Icons.Default.RocketLaunch, Modifier.weight(1f))
+            MetricCard("PUBLICADOS", projects.count { it.published }.toString(), Icons.Default.CloudDone, Modifier.weight(1f))
         }
         Spacer(Modifier.height(15.dp))
         Surface(
@@ -379,7 +381,7 @@ private fun HomeScreen(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(if (busy) "Importando ZIP..." else "Importar página web", fontWeight = FontWeight.Bold)
-                    Text("HTML · CSS · JavaScript · Imágenes", color = Muted, fontSize = 11.sp)
+                    Text("Ponle nombre y Nexora genera su dirección", color = Muted, fontSize = 10.sp)
                 }
                 Icon(Icons.Default.AddCircle, null, tint = Cyan, modifier = Modifier.size(27.dp))
             }
@@ -387,17 +389,21 @@ private fun HomeScreen(
         SectionHeader("MIS PROYECTOS", "VER TODOS", onProjects)
         if (projects.isEmpty()) EmptyProjects()
         else projects.take(2).forEach { project ->
-            ProjectCard(project, HostingRegistry.isRunning(project.id), HostingRegistry.error(project.id),
+            ProjectCard(
+                project, HostingRegistry.isRunning(project.id), HostingRegistry.error(project.id),
                 onStart = { onStart(project) }, onStop = { onStop(project) },
-                onDelete = { onDelete(project) }, onOpen = { onOpen(project) })
+                onDelete = { onDelete(project) }, onOpen = { onOpen(project) },
+                onPublish = { onPublish(project) }, onOpenPublic = { onOpenPublic(project) },
+                publishing = publishingProjectId == project.id
+            )
         }
         Surface(color = Color(0xFF14243A), shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth().padding(top = 7.dp, bottom = 20.dp)) {
             Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.CloudQueue, null, tint = Cyan, modifier = Modifier.size(26.dp))
                 Spacer(Modifier.width(11.dp))
                 Column {
-                    Text("Publicación en Internet", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Text("Cloudflare Tunnel · Próxima fase", color = Muted, fontSize = 11.sp)
+                    Text("Direcciones públicas Nexora", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("Copia estática servida desde Cloudflare · HTTPS", color = Muted, fontSize = 11.sp)
                 }
             }
         }
@@ -477,7 +483,9 @@ private fun SectionHeader(title: String, action: String? = null, onAction: (() -
 private fun ProjectsScreen(
     projects: List<SiteProject>, refresh: Int, busy: Boolean, onImport: () -> Unit,
     onStart: (SiteProject) -> Unit, onStop: (SiteProject) -> Unit,
-    onDelete: (SiteProject) -> Unit, onOpen: (SiteProject) -> Unit
+    onDelete: (SiteProject) -> Unit, onOpen: (SiteProject) -> Unit,
+    onPublish: (SiteProject) -> Unit, onOpenPublic: (SiteProject) -> Unit,
+    publishingProjectId: String?
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
         SectionHeader("TODOS MIS PROYECTOS")
@@ -488,9 +496,13 @@ private fun ProjectsScreen(
         if (projects.isEmpty()) EmptyProjects()
         else LazyColumn(verticalArrangement = Arrangement.spacedBy(11.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
             items(projects, key = { it.id }) { project ->
-                ProjectCard(project, HostingRegistry.isRunning(project.id), HostingRegistry.error(project.id),
+                ProjectCard(
+                    project, HostingRegistry.isRunning(project.id), HostingRegistry.error(project.id),
                     onStart = { onStart(project) }, onStop = { onStop(project) },
-                    onDelete = { onDelete(project) }, onOpen = { onOpen(project) })
+                    onDelete = { onDelete(project) }, onOpen = { onOpen(project) },
+                    onPublish = { onPublish(project) }, onOpenPublic = { onOpenPublic(project) },
+                    publishing = publishingProjectId == project.id
+                )
             }
         }
     }
@@ -499,10 +511,12 @@ private fun ProjectsScreen(
 @Composable
 private fun ProjectCard(
     project: SiteProject, running: Boolean, error: String?,
-    onStart: () -> Unit, onStop: () -> Unit, onDelete: (() -> Unit)?, onOpen: () -> Unit
+    onStart: () -> Unit, onStop: () -> Unit, onDelete: (() -> Unit)?,
+    onOpen: () -> Unit, onPublish: (() -> Unit)? = null,
+    onOpenPublic: (() -> Unit)? = null, publishing: Boolean = false
 ) {
     Surface(color = Panel, shape = RoundedCornerShape(19.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)), modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(listOf(Color(0xFF1A426A), Color(0xFF57317C)))), contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.Language, null, tint = Cyan, modifier = Modifier.size(26.dp))
@@ -510,20 +524,60 @@ private fun ProjectCard(
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
                     Text(project.name, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Puerto ${project.port}", color = Muted, fontSize = 11.sp)
+                    Text("Puerto local ${project.port} · ${project.slug}", color = Muted, fontSize = 10.sp)
                 }
                 Surface(color = if (running) Color(0xFF123B35) else Color(0xFF382447), shape = CircleShape) {
-                    Text(if (running) "EN LÍNEA" else "DETENIDO", color = if (running) Green else Color(0xFFE9B9FF), fontSize = 8.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                    Text(if (running) "LOCAL EN LÍNEA" else "LOCAL DETENIDO", color = if (running) Green else Color(0xFFE9B9FF), fontSize = 7.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
                 }
             }
-            Text("http://127.0.0.1:${project.port}", color = Muted, fontSize = 11.sp)
+            Text("Local: http://127.0.0.1:${project.port}", color = Muted, fontSize = 10.sp)
+            Text(project.publicUrl, color = if (project.published) Cyan else Muted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                if (project.published) "PUBLICADO EN CLOUDFLARE" else "DIRECCIÓN ASIGNADA · PENDIENTE DE PUBLICAR",
+                color = if (project.published) Green else Color(0xFFE9B9FF),
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Bold
+            )
             if (error != null) Text(error, color = Danger, fontSize = 11.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = if (running) onStop else onStart, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = if (running) Color(0xFF4A315F) else Purple), shape = RoundedCornerShape(12.dp)) {
-                    Icon(if (running) Icons.Default.Stop else Icons.Default.PlayArrow, null); Spacer(Modifier.width(5.dp)); Text(if (running) "DETENER" else "INICIAR")
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = if (running) onStop else onStart, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = if (running) Color(0xFF4A315F) else Purple), shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 9.dp)) {
+                    Icon(if (running) Icons.Default.Stop else Icons.Default.PlayArrow, null)
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (running) "DETENER" else "INICIAR", fontSize = 11.sp)
                 }
-                OutlinedButton(onClick = onOpen, shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Icon(Icons.Default.OpenInBrowser, null) }
-                if (onDelete != null) IconButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, "Eliminar", tint = Danger) }
+                OutlinedButton(onClick = onOpen, shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 9.dp)) {
+                    Icon(Icons.Default.OpenInBrowser, null)
+                }
+                if (onDelete != null) IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.DeleteOutline, "Eliminar", tint = Danger)
+                }
+            }
+            if (onPublish != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(
+                        onClick = onPublish,
+                        enabled = !publishing,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = if (project.published) Color(0xFF4A315F) else Cyan, contentColor = Bg),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(if (publishing) Icons.Default.HourglassTop else Icons.Default.CloudUpload, null)
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            when {
+                                publishing -> "PUBLICANDO..."
+                                project.published -> "ACTUALIZAR WEB"
+                                else -> "PUBLICAR EN INTERNET"
+                            },
+                            fontSize = 10.sp
+                        )
+                    }
+                    if (project.published && onOpenPublic != null) {
+                        OutlinedButton(onClick = onOpenPublic, shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
+                            Icon(Icons.Default.Language, null, tint = Cyan)
+                        }
+                    }
+                }
             }
         }
     }
