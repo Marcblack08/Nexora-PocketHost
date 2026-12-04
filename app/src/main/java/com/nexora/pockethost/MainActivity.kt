@@ -195,7 +195,10 @@ private fun PocketHostApp() {
                         onStart = { startProject(context, it); refresh++ },
                         onStop = { stopProject(context, it); refresh++ },
                         onDelete = { deleteTarget = it },
-                        onOpen = { openLocalSite(context, it) }
+                        onOpen = { openLocalSite(context, it) },
+                        onPublish = { publishProject(it) },
+                        onOpenPublic = { openPublicSite(context, it) },
+                        publishingProjectId = publishingProjectId
                     )
                     Screen.PROJECTS -> ProjectsScreen(
                         projects = projects, refresh = refresh, busy = busy,
@@ -209,8 +212,35 @@ private fun PocketHostApp() {
                         onStart = { startProject(context, it); refresh++ },
                         onStop = { stopProject(context, it); refresh++ },
                         onOpen = { openLocalSite(context, it) })
-                    Screen.PUBLISH -> PublishScreen()
-                    Screen.SETTINGS -> SettingsScreen()
+                    Screen.PUBLISH -> PublishScreen(
+                        projects = projects,
+                        hasCloudflareToken = hasCloudflareToken,
+                        publishingProjectId = publishingProjectId,
+                        onPublish = { publishProject(it) },
+                        onOpenPublic = { openPublicSite(context, it) },
+                        onGoSettings = { screen = Screen.SETTINGS }
+                    )
+                    Screen.SETTINGS -> SettingsScreen(
+                        tokenSaved = hasCloudflareToken,
+                        tokenValue = cloudflareTokenInput,
+                        onTokenChange = { cloudflareTokenInput = it },
+                        onSaveToken = {
+                            try {
+                                CloudflareTokenStore.save(context, cloudflareTokenInput)
+                                cloudflareTokenInput = ""
+                                hasCloudflareToken = true
+                                message = "Token guardado cifrado en este dispositivo."
+                            } catch (e: Exception) {
+                                message = e.message ?: "No se pudo guardar el token."
+                            }
+                        },
+                        onRemoveToken = {
+                            CloudflareTokenStore.clear(context)
+                            hasCloudflareToken = false
+                            cloudflareTokenInput = ""
+                            message = "Token de Cloudflare eliminado del dispositivo."
+                        }
+                    )
                 }
             }
         }
@@ -232,6 +262,51 @@ private fun PocketHostApp() {
                     }) { Text("ELIMINAR", color = Danger) }
                 },
                 dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("CANCELAR") } },
+                containerColor = Panel
+            )
+        }
+        if (showNameDialog) {
+            AlertDialog(
+                onDismissRequest = { showNameDialog = false },
+                title = { Text("Nombre de tu página") },
+                text = {
+                    Column {
+                        Text(
+                            "Escribe el nombre del proyecto. Nexora generará automáticamente la dirección pública.",
+                            color = Muted,
+                            fontSize = 12.sp
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = projectNameInput,
+                            onValueChange = { projectNameInput = it.take(60) },
+                            singleLine = true,
+                            label = { Text("Nombre del proyecto") },
+                            placeholder = { Text("Ej. Mi tienda online") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (projectNameInput.isNotBlank()) {
+                            val slug = ProjectAddress.slugify(projectNameInput)
+                            Text(
+                                "https://nexora-$slug.${ProjectAddress.ACCOUNT_SUBDOMAIN}.workers.dev",
+                                color = Cyan,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = projectNameInput.isNotBlank(),
+                        onClick = {
+                            showNameDialog = false
+                            picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                        }
+                    ) { Text("CONTINUAR") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showNameDialog = false }) { Text("CANCELAR") }
+                },
                 containerColor = Panel
             )
         }
