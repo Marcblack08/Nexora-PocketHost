@@ -1,6 +1,6 @@
 # Nexora PocketHost
 
-**Android MVP 0.1.0** — convierte un teléfono Android en un servidor para alojar páginas web estáticas importadas mediante ZIP.
+**Android MVP 0.3.0** — importa sitios estáticos desde ZIP, los sirve localmente en Android y permite publicar una copia pública en Cloudflare Workers con dirección `workers.dev`.
 
 ## Qué incluye esta primera entrega
 
@@ -12,7 +12,11 @@
 - Límites de importación: ZIP de 100 MB, contenido extraído de 250 MB y 5.000 entradas.
 - Un servidor HTTP local por proyecto, usando puertos entre 8081 y 8180.
 - Servicio Android en primer plano para mantener el servidor activo mientras la app no está visible.
-- Panel para iniciar, detener y eliminar proyectos.
+- Panel Purple Nebula con mascota Nexo y navegación por secciones.
+- Nombre personalizado para cada proyecto y generación automática de slug.
+- Dirección pública única con formato `https://nexora-<proyecto>.marcjjbeltran08.workers.dev`.
+- Publicación de una copia estática a Cloudflare Workers; el servidor local continúa funcionando por separado.
+- Token API de Cloudflare protegido con cifrado AES-GCM y Android Keystore.
 - GitHub Actions para compilar el APK de depuración.
 
 ## Estado actual
@@ -24,11 +28,30 @@
 | Servidor HTTP local | Implementado; requiere pruebas en dispositivo |
 | Varios proyectos / puertos | Implementado |
 | Compilación automática APK | Workflow añadido |
-| Cloudflare Tunnel | Pendiente |
-| Dominio HTTPS público | Pendiente |
+| Generación de dirección `workers.dev` | Implementada |
+| Publicación estática en Cloudflare Workers | Integrada; requiere token del usuario y pruebas reales |
+| Cloudflare Tunnel hacia el teléfono | No utilizado en este modelo |
+| Backend / PHP / Node.js | Fuera del alcance del MVP |
 | Backend / PHP / Node.js | Fuera del alcance del MVP |
 
-**Importante:** en esta versión las páginas se sirven localmente. Para que alguien en México u otro país pueda abrirlas por Internet, la siguiente fase debe integrar Cloudflare Tunnel con autenticación y enrutamiento seguro. No expongas directamente los puertos locales a Internet.
+**Importante:** la URL pública se reserva al importar el proyecto, pero no queda accesible hasta pulsar **Publicar en Internet** y completar la publicación en Cloudflare. El sitio público es una copia estática almacenada en la infraestructura de Cloudflare: no depende de que el teléfono permanezca encendido. El servidor local del teléfono es independiente y sigue usando `127.0.0.1` o la IP privada del dispositivo. No expongas directamente los puertos locales a Internet.
+
+### Direcciones públicas y Cloudflare
+
+Cada proyecto recibe una dirección con este patrón:
+
+`https://nexora-<slug-del-proyecto>.marcjjbeltran08.workers.dev`
+
+Por ejemplo, el nombre **Mi Tienda Online** produce el slug `mi-tienda-online` y la URL `https://nexora-mi-tienda-online.marcjjbeltran08.workers.dev`. Si el slug ya está ocupado por otro proyecto de PocketHost, se añade un sufijo numérico.
+
+Para publicar:
+
+1. En Cloudflare crea un API Token limitado a la cuenta, con permiso **Account → Workers Scripts → Edit** (Workers Scripts Write). No uses la Global API Key.
+2. En PocketHost abre **Ajustes → Cloudflare · Publicación** y pega el token. Se cifra con una clave del Android Keystore local del dispositivo.
+3. Importa un ZIP, asigna el nombre del proyecto y pulsa **Publicar en Internet**.
+4. Comparte la URL solo después de que la app confirme que la publicación terminó correctamente.
+
+La publicación admite sitios estáticos; los archivos backend PHP, Node.js o bases de datos dentro del ZIP no se ejecutan. PocketHost valida hasta 20.000 archivos, 25 MiB por archivo y limita el total por publicación a 100 MiB. La cuenta debe tener Workers y el subdominio `workers.dev` habilitados. Cloudflare controla los límites de Workers aplicables a la cuenta.
 
 ## Formato del ZIP
 
