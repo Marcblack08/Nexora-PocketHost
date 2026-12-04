@@ -30,6 +30,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +72,11 @@ private fun PocketHostApp() {
     var busy by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var deleteTarget by remember { mutableStateOf<SiteProject?>(null) }
+    var projectNameInput by remember { mutableStateOf("") }
+    var showNameDialog by remember { mutableStateOf(false) }
+    var cloudflareTokenInput by remember { mutableStateOf("") }
+    var hasCloudflareToken by remember { mutableStateOf(CloudflareTokenStore.hasToken(context)) }
+    var publishingProjectId by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -81,12 +89,13 @@ private fun PocketHostApp() {
             busy = true
             try {
                 val project = withContext(Dispatchers.IO) {
-                    ZipSiteImporter.import(context, uri, "sitio-${System.currentTimeMillis()}.zip")
+                    ZipSiteImporter.import(context, uri, projectNameInput)
                 }
                 projects = projects + project
                 store.save(projects)
                 screen = Screen.PROJECTS
-                message = "Página importada correctamente. Ya puedes iniciar el servidor."
+                projectNameInput = ""
+                message = "Proyecto importado. Se generó su dirección pública; publícalo en Cloudflare para que otras personas puedan verlo."
             } catch (e: Exception) {
                 message = e.message ?: "No se pudo importar el ZIP."
             } finally { busy = false }
