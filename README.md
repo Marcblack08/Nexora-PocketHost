@@ -40,9 +40,9 @@
 
 Cada proyecto recibe una dirección con este patrón:
 
-`https://nexora-<slug-del-proyecto>.marcjjbeltran08.workers.dev`
+`https://nexora-<slug>-<código>.marcjjbeltran08.workers.dev`
 
-Por ejemplo, el nombre **Mi Tienda Online** produce el slug `mi-tienda-online` y la URL `https://nexora-mi-tienda-online.marcjjbeltran08.workers.dev`. Si el slug ya está ocupado por otro proyecto de PocketHost, se añade un sufijo numérico.
+Por ejemplo, el nombre **Mi Tienda Online** produce un slug similar a `mi-tienda-online-a83f` y una URL como `https://nexora-mi-tienda-online-a83f.marcjjbeltran08.workers.dev`. El código corto se genera automáticamente para evitar colisiones.
 
 Para publicar:
 
