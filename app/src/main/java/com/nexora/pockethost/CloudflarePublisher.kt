@@ -50,8 +50,9 @@ object CloudflarePublisher {
             token = apiToken,
             jsonBody = JSONObject().put("manifest", manifest)
         )
-        var completionToken = session.getJSONObject("result").optString("jwt")
-        require(completionToken.isNotBlank()) { "Cloudflare no devolvió un token de carga." }
+        val uploadToken = session.getJSONObject("result").optString("jwt")
+        require(uploadToken.isNotBlank()) { "Cloudflare no devolvió un token de carga." }
+        var completionToken = uploadToken
 
         val buckets = session.getJSONObject("result").optJSONArray("buckets") ?: JSONArray()
         for (bucketIndex in 0 until buckets.length()) {
@@ -69,8 +70,8 @@ object CloudflarePublisher {
             }
             val uploadRequest = Request.Builder()
                 .url("$API/accounts/$ACCOUNT_ID/workers/assets/upload?base64=true")
-                .header("Authorization", "Bearer $completionToken")
-                .header("User-Agent", "Nexora-PocketHost/0.2.0")
+                .header("Authorization", "Bearer $uploadToken")
+                .header("User-Agent", "Nexora-PocketHost/0.3.0")
                 .post(multipart.build())
                 .build()
             val uploadResponse = client.newCall(uploadRequest).execute()
@@ -120,7 +121,7 @@ object CloudflarePublisher {
         val deployRequest = Request.Builder()
             .url("$API/accounts/$ACCOUNT_ID/workers/scripts/${project.workerName}")
             .header("Authorization", "Bearer $apiToken")
-            .header("User-Agent", "Nexora-PocketHost/0.2.0")
+            .header("User-Agent", "Nexora-PocketHost/0.3.0")
             .put(workerBody)
             .build()
         val deployResponse = client.newCall(deployRequest).execute()
