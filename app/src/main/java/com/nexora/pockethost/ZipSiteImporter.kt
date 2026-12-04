@@ -78,7 +78,7 @@ object ZipSiteImporter {
             val usedPorts = existing.map { it.port }.toSet()
             val port = (8081..8180).firstOrNull { it !in usedPorts }
                 ?: error("No hay puertos locales disponibles.")
-            val slug = ProjectAddress.uniqueSlug(name, existing.map { it.slug }.toSet())
+            val slug = ProjectAddress.uniqueSlug(name, existing.map { it.slug }.toSet(), id.substring(0, 4))
             val workerName = ProjectAddress.workerName(slug)
             val publicUrl = ProjectAddress.publicUrl(workerName)
 
