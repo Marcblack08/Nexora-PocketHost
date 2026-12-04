@@ -3,6 +3,7 @@ package com.nexora.pockethost
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
+import java.net.BindException
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -14,17 +15,34 @@ class LocalWebServer(private val id: String, private val root: File, private val
     private val workers = Executors.newCachedThreadPool()
     @Volatile private var socket: ServerSocket? = null
 
-    fun start() {
+    fun isRunning(): Boolean = running.get() && socket?.isBound == true && socket?.isClosed == false
+
+    fun start(onStarted: () -> Unit, onError: (String) -> Unit) {
         if (!running.compareAndSet(false, true)) return
         Thread({
             try {
-                val server = ServerSocket(port); socket = server
+                if (!root.isDirectory || !File(root, "index.html").isFile) {
+                    throw IllegalStateException("No se encontró index.html en la carpeta del sitio.")
+                }
+                val server = ServerSocket(port)
+                socket = server
+                onStarted()
                 while (running.get()) handle(server.accept())
-            } catch (_: Exception) {
-                running.set(false)
+            } catch (e: Exception) {
+                if (running.get()) {
+                    running.set(false)
+                    val message = when (e) {
+                        is BindException -> "El puerto $port está ocupado. Detén el otro servidor o vuelve a intentarlo."
+                        is SecurityException -> "Android bloqueó el servidor: ${e.message ?: "permiso denegado"}"
+                        else -> e.message ?: "Error desconocido al iniciar el servidor."
+                    }
+                    onError(message)
+                }
             } finally {
+                running.set(false)
                 try { socket?.close() } catch (_: Exception) {}
                 socket = null
+                workers.shutdownNow()
                 HostingRegistry.onServerStopped(id)
             }
         }, "PocketHost-$port").start()
@@ -91,6 +109,7 @@ class LocalWebServer(private val id: String, private val root: File, private val
         "txt" -> "text/plain; charset=utf-8"
         else -> "application/octet-stream"
     }
+
     fun stop() {
         running.set(false)
         try { socket?.close() } catch (_: Exception) {}
