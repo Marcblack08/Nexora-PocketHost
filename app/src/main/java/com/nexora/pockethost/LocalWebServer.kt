@@ -19,7 +19,6 @@ class LocalWebServer(private val id: String, private val root: File, private val
         Thread({
             try {
                 val server = ServerSocket(port); socket = server
-                while (running.get()) workers.execute { }
                 while (running.get()) handle(server.accept())
             } catch (_: Exception) {
                 running.set(false)
