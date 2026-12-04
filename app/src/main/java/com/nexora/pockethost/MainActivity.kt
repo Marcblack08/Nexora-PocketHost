@@ -620,34 +620,103 @@ private fun ServerScreen(projects: List<SiteProject>, refresh: Int, onStart: (Si
 }
 
 @Composable
-private fun PublishScreen() {
+private fun PublishScreen(
+    projects: List<SiteProject>,
+    hasCloudflareToken: Boolean,
+    publishingProjectId: String?,
+    onPublish: (SiteProject) -> Unit,
+    onOpenPublic: (SiteProject) -> Unit,
+    onGoSettings: () -> Unit
+) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
         HeroCard()
         SectionHeader("PUBLICACIÓN EN INTERNET")
         Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(17.dp)) {
-                Icon(Icons.Default.CloudQueue, null, tint = Cyan, modifier = Modifier.size(32.dp))
+                Icon(Icons.Default.CloudDone, null, tint = Cyan, modifier = Modifier.size(32.dp))
                 Spacer(Modifier.height(10.dp))
-                Text("Cloudflare Tunnel", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Text("Conectaremos tu servidor local con un dominio HTTPS para acceder desde otros países, sin abrir puertos del router.", color = Muted, fontSize = 12.sp)
+                Text("Direcciones públicas Nexora", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text(
+                    "Cada proyecto se publica como un sitio estático independiente en la red global de Cloudflare. El servidor local del teléfono sigue disponible por separado.",
+                    color = Muted, fontSize = 12.sp
+                )
                 Spacer(Modifier.height(12.dp))
-                Surface(color = Color(0xFF382447), shape = CircleShape) {
-                    Text("PRÓXIMA FASE · NO CONECTADO", color = Color(0xFFE9B9FF), fontSize = 9.sp, modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp), fontWeight = FontWeight.Bold)
+                Text(
+                    if (hasCloudflareToken) "CLOUDFlare CONECTADO · TOKEN GUARDADO" else "FALTA CONFIGURAR EL TOKEN DE CLOUDFLARE",
+                    color = if (hasCloudflareToken) Green else Color(0xFFE9B9FF),
+                    fontSize = 9.sp, fontWeight = FontWeight.Bold
+                )
+                if (!hasCloudflareToken) {
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = onGoSettings, colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+                        Text("CONFIGURAR EN AJUSTES")
+                    }
                 }
             }
         }
-        SectionHeader("SEGURIDAD PREVISTA")
-        listOf("Conexión HTTPS", "Autenticación y control de acceso", "Túnel sin puertos públicos abiertos").forEach {
-            Row(Modifier.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Shield, null, tint = Green, modifier = Modifier.size(19.dp))
-                Spacer(Modifier.width(9.dp)); Text(it, color = Color.White, fontSize = 12.sp)
+        SectionHeader("TUS PÁGINAS")
+        if (projects.isEmpty()) {
+            EmptyProjects()
+        } else {
+            projects.forEach { project ->
+                Surface(
+                    color = Panel,
+                    shape = RoundedCornerShape(17.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Language, null, tint = Cyan)
+                            Spacer(Modifier.width(9.dp))
+                            Text(project.name, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Text(if (project.published) "PUBLICADO" else "PENDIENTE", color = if (project.published) Green else Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Text(project.publicUrl, color = Cyan, fontSize = 10.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onPublish(project) },
+                                enabled = publishingProjectId != project.id && hasCloudflareToken,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = if (project.published) Color(0xFF4A315F) else Purple),
+                                shape = RoundedCornerShape(11.dp)
+                            ) {
+                                Text(
+                                    when {
+                                        publishingProjectId == project.id -> "PUBLICANDO..."
+                                        project.published -> "ACTUALIZAR"
+                                        else -> "PUBLICAR"
+                                    },
+                                    fontSize = 11.sp
+                                )
+                            }
+                            if (project.published) {
+                                OutlinedButton(onClick = { onOpenPublic(project) }, shape = RoundedCornerShape(11.dp)) {
+                                    Icon(Icons.Default.OpenInBrowser, null, tint = Cyan)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Nota: la versión pública es una copia estática desplegada en Cloudflare. No requiere que el teléfono permanezca encendido. Los cambios del ZIP se publican al pulsar ACTUALIZAR.",
+            color = Muted, fontSize = 11.sp
+        )
     }
 }
 
 @Composable
-private fun SettingsScreen() {
+private fun SettingsScreen(
+    tokenSaved: Boolean,
+    tokenValue: String,
+    onTokenChange: (String) -> Unit,
+    onSaveToken: () -> Unit,
+    onRemoveToken: () -> Unit
+) {
+    val context = LocalContext.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
         SectionHeader("AJUSTES")
         Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
@@ -658,7 +727,63 @@ private fun SettingsScreen() {
                 HorizontalDivider(color = Color(0xFF302A50))
                 SettingRow("Seguridad", "Permisos y protección local", Icons.Default.Security)
                 HorizontalDivider(color = Color(0xFF302A50))
-                SettingRow("Versión", "0.2.0 · Vista previa de diseño", Icons.Default.Info)
+                SettingRow("Versión", "0.3.0 · Publicación Cloudflare", Icons.Default.Info)
+            }
+        }
+        SectionHeader("CLOUDFLARE · PUBLICACIÓN")
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.CloudDone, null, tint = Cyan)
+                    Spacer(Modifier.width(9.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Cuenta de publicación", fontWeight = FontWeight.Bold)
+                        Text(
+                            if (tokenSaved) "Token cifrado guardado en Android" else "Todavía no hay token configurado",
+                            color = if (tokenSaved) Green else Muted,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+                Text(
+                    "Crea un API Token en Cloudflare con permiso de cuenta Workers Scripts: Edit. Limítalo a tu cuenta. No uses la Global API Key.",
+                    color = Muted, fontSize = 11.sp
+                )
+                OutlinedButton(
+                    onClick = {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://dash.cloudflare.com/profile/api-tokens")))
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.OpenInBrowser, null)
+                    Spacer(Modifier.width(7.dp))
+                    Text("ABRIR API TOKENS DE CLOUDFLARE")
+                }
+                OutlinedTextField(
+                    value = tokenValue,
+                    onValueChange = onTokenChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("API Token de Cloudflare") },
+                    placeholder = { Text("Pega aquí el token") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                )
+                Button(
+                    onClick = onSaveToken,
+                    enabled = tokenValue.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Purple)
+                ) {
+                    Icon(Icons.Default.Lock, null)
+                    Spacer(Modifier.width(7.dp))
+                    Text("GUARDAR TOKEN CIFRADO")
+                }
+                if (tokenSaved) {
+                    TextButton(onClick = onRemoveToken) {
+                        Text("ELIMINAR TOKEN GUARDADO", color = Danger)
+                    }
+                }
             }
         }
         Spacer(Modifier.height(18.dp))
