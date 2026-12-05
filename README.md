@@ -1,120 +1,82 @@
 # Nexora PocketHost
 
-**Android MVP 0.3.0** — importa sitios estáticos desde ZIP, los sirve localmente en Android y permite publicar una copia pública en Cloudflare Workers con dirección `workers.dev`.
+**Android 0.4.0** — convierte el propio teléfono Android en un servidor web para sitios estáticos importados mediante ZIP. No utiliza Vercel, Cloudflare, CDN, proxy, túnel ni alojamiento de terceros.
 
-## Qué incluye esta primera entrega
+## Funciones
 
-- Aplicación Android nativa con Kotlin y Jetpack Compose.
-- Importación de archivos ZIP desde el selector de Android.
-- Extracción en almacenamiento privado de la aplicación.
-- Validación de `index.html` en la raíz del ZIP.
-- Protección contra Zip Slip y rutas fuera del directorio del proyecto.
-- Límites de importación: ZIP de 100 MB, contenido extraído de 250 MB y 5.000 entradas.
-- Un servidor HTTP local por proyecto, usando puertos entre 8081 y 8180.
-- Servicio Android en primer plano para mantener el servidor activo mientras la app no está visible.
-- Panel Purple Nebula con mascota Nexo y navegación por secciones.
-- Nombre personalizado para cada proyecto y generación automática de slug.
-- Dirección pública única con formato `https://nexora-<proyecto>.marcjjbeltran08.workers.dev`.
-- Publicación de una copia estática a Cloudflare Workers; el servidor local continúa funcionando por separado.
-- Token API de Cloudflare protegido con cifrado AES-GCM y Android Keystore.
-- GitHub Actions para compilar el APK de depuración.
+- Importar ZIP con `index.html` en la raíz y asignar un nombre de proyecto.
+- Extraer los archivos en el almacenamiento privado de la aplicación.
+- Protección contra Zip Slip y acceso fuera de la carpeta del sitio.
+- Límites de importación: ZIP 100 MB, contenido extraído 250 MB y 5.000 entradas.
+- Servidor HTTP en el teléfono, puerto por proyecto entre 8081 y 8180.
+- Escucha en las interfaces de red del dispositivo para acceso desde la LAN y, cuando la red lo permite, acceso entrante directo.
+- Perfil adaptativo de conexiones para teléfonos con RAM reducida.
+- Estadísticas en memoria: conexiones HTTP activas, solicitudes, IP distintas observadas, bytes servidos, rutas más solicitadas, respuestas 404 y rechazos por saturación.
+- Compatibilidad desde Android 8.0 (API 26).
+- Interfaz Purple Nebula con mascota Nexo.
 
-## Estado actual
+## Direcciones y acceso
 
-| Función | Estado |
-|---|---|
-| Importar ZIP | Implementada |
-| Extraer y validar archivos | Implementada |
-| Servidor HTTP local | Implementado; requiere pruebas en dispositivo |
-| Varios proyectos / puertos | Implementado |
-| Compilación automática APK | Workflow añadido |
-| Generación de dirección `workers.dev` | Implementada |
-| Publicación estática en Cloudflare Workers | Integrada; requiere token del usuario y pruebas reales |
-| Cloudflare Tunnel hacia el teléfono | No utilizado en este modelo |
-| Backend / PHP / Node.js | Fuera del alcance del MVP |
-| Backend / PHP / Node.js | Fuera del alcance del MVP |
+La aplicación muestra tres clases de dirección:
 
-**Importante:** la URL pública se reserva al importar el proyecto, pero no queda accesible hasta pulsar **Publicar en Internet** y completar la publicación en Cloudflare. El sitio público es una copia estática almacenada en la infraestructura de Cloudflare: no depende de que el teléfono permanezca encendido. El servidor local del teléfono es independiente y sigue usando `127.0.0.1` o la IP privada del dispositivo. No expongas directamente los puertos locales a Internet.
+- `127.0.0.1:PUERTO`: solo abre en el propio teléfono.
+- `IP_LOCAL:PUERTO`: abre en dispositivos conectados a la misma red.
+- `IP_PUBLICA:PUERTO` o `[IPV6_GLOBAL]:PUERTO`: puede abrir desde Internet solo si el operador, router y firewall permiten conexiones entrantes.
 
-### Direcciones públicas y Cloudflare
+El alias `nexora-nombre-del-proyecto` es un identificador interno del proyecto. No es un dominio DNS mundial. Sin dominio y DNS no se puede crear automáticamente un nombre público resoluble usando solo el teléfono.
 
-Cada proyecto recibe una dirección con este patrón:
+### Requisitos para llegar desde otro país
 
-`https://nexora-<slug>-<código>.marcjjbeltran08.workers.dev`
+**Con IPv4:** el teléfono debe tener una ruta de salida en una red que permita conexiones entrantes. En Wi-Fi, el router debe tener una IPv4 pública y reenvío del puerto del proyecto hacia la IP local del teléfono. Si la conexión está detrás de CGNAT o el operador bloquea puertos entrantes, no será accesible directamente.
 
-Por ejemplo, el nombre **Mi Tienda Online** produce un slug similar a `mi-tienda-online-a83f` y una URL como `https://nexora-mi-tienda-online-a83f.marcjjbeltran08.workers.dev`. El código corto se genera automáticamente para evitar colisiones.
+**Con IPv6:** el dispositivo debe recibir una IPv6 global y la red debe permitir conexiones entrantes al puerto. La aplicación puede detectar una IPv6 asignada, pero no puede verificar el firewall del operador.
 
-Para publicar:
+La app no consulta APIs externas para detectar tu IP pública y no configura automáticamente el router. Introduce la IPv4 pública manualmente en Ajustes cuando corresponda.
 
-1. En Cloudflare crea un API Token limitado a la cuenta, con permiso **Account → Workers Scripts → Edit** (Workers Scripts Write). No uses la Global API Key.
-2. En PocketHost abre **Ajustes → Cloudflare · Publicación** y pega el token. Se cifra con una clave del Android Keystore local del dispositivo.
-3. Importa un ZIP, asigna el nombre del proyecto y pulsa **Publicar en Internet**.
-4. Comparte la URL solo después de que la app confirme que la publicación terminó correctamente.
+### Advertencia de seguridad
 
-La publicación admite sitios estáticos; los archivos backend PHP, Node.js o bases de datos dentro del ZIP no se ejecutan. PocketHost valida hasta 20.000 archivos, 25 MiB por archivo y limita el total por publicación a 100 MiB. La cuenta debe tener Workers y el subdominio `workers.dev` habilitados. Cloudflare controla los límites de Workers aplicables a la cuenta.
+El servidor integrado utiliza HTTP sin TLS. No publiques contraseñas, paneles privados ni datos sensibles. El alojamiento sirve solo archivos estáticos; no ejecuta PHP, Node.js ni código backend. Los archivos ocultos y directorios típicamente sensibles como `.git`, `.env`, `node_modules` y `__MACOSX` se bloquean desde el servidor.
 
-## Formato del ZIP
+El alias del proyecto no es un mecanismo de autenticación. Los contenidos publicados en una IP/puerto abierto deben considerarse públicos.
 
-El archivo debe contener `index.html` en la raíz, no dentro de una carpeta adicional:
+## Estadísticas
 
-```text
-website.zip
-├── index.html
-├── css/
-│   └── style.css
-├── js/
-│   └── app.js
-└── images/
-    └── logo.png
-```
+- **Conexiones activas:** conexiones HTTP que están siendo procesadas en ese instante; no equivale a usuarios conectados mediante sesión persistente.
+- **IP distintas:** cantidad de direcciones IP observadas durante la sesión del servidor. Una IP puede representar muchas personas o una sola persona puede cambiar de IP.
+- **Solicitudes:** peticiones GET/HEAD procesadas.
+- **Transferencia:** bytes de contenido enviados.
+- **Rutas populares:** archivos más solicitados.
+- **404 y saturación:** solicitudes a archivos inexistentes y conexiones rechazadas cuando la cola se llena.
 
-Se alojan archivos estáticos HTML, CSS, JavaScript, imágenes, fuentes y documentos. No se ejecuta código backend incluido en el ZIP.
+Las estadísticas se mantienen en memoria y se reinician al detener o reiniciar el proceso del servidor.
 
-## Requisitos de desarrollo
+## Rendimiento en teléfonos antiguos
 
-- Android Studio.
-- JDK 17.
-- Android SDK 35.
-- Android 8.0 (API 26) o superior.
-- Gradle 8.9 / Android Gradle Plugin 8.7.3.
+- La aplicación funciona desde Android 8.0 (API 26).
+- El servidor limita los hilos por sitio: 2 en dispositivos de RAM reducida y hasta 4 en dispositivos estándar.
+- La cola de solicitudes es acotada para evitar consumo ilimitado de memoria.
+- La aplicación no necesita GPU para servir archivos.
+- Android o el fabricante pueden detener procesos por batería, temperatura o memoria. Para disponibilidad continua se recomienda alimentación estable y excluir PocketHost de restricciones agresivas de batería cuando Android lo permita.
 
-## Compilar con Android Studio
+## Pruebas necesarias antes de producción
 
-1. Abre el repositorio como proyecto en Android Studio.
-2. Espera la sincronización de Gradle.
-3. Conecta un dispositivo Android o inicia un emulador.
-4. Ejecuta la configuración `app`.
-5. Para crear el APK: **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
+1. Importar el ZIP de prueba e iniciar el servidor.
+2. Abrir `127.0.0.1:8081` desde el teléfono.
+3. Abrir la dirección LAN desde otro dispositivo en la misma Wi-Fi.
+4. Probar una dirección IPv4 pública o IPv6 desde datos móviles de otro operador.
+5. Medir varios clientes simultáneos, consumo de RAM, batería y temperatura.
+6. Confirmar las reglas de firewall/puertos del router u operador.
 
-## Compilar desde GitHub Actions
+La etiqueta **EN LÍNEA** solo indica que el servidor arrancó en el teléfono; no garantiza que Internet pueda alcanzar el dispositivo.
 
-El workflow `.github/workflows/android.yml` ejecuta `gradle assembleDebug` en cada push a `main` y también puede iniciarse manualmente desde la pestaña **Actions**. El APK se publica como artefacto descargable del workflow.
+## Compilación
 
-## Probar en la red local
+Requisitos: Android Studio, JDK 17, Android SDK 35 y Gradle 8.9.
 
-1. Importa un ZIP e inicia el proyecto.
-2. Averigua la dirección IP local del teléfono en los ajustes Wi-Fi.
-3. Desde otro dispositivo conectado a la misma red, abre `http://IP_DEL_TELEFONO:PUERTO`.
+En Android Studio: sincronizar el proyecto y ejecutar **Build → Build APK(s)**.
 
-La dirección `127.0.0.1` solo funciona dentro del propio teléfono.
+GitHub Actions ejecuta `gradle assembleDebug` en cada push a `main` y carga el APK como artefacto de la compilación.
 
-## Seguridad y limitaciones
+## Alcance
 
-- El servidor local es HTTP; no debe publicarse directamente en Internet.
-- Android puede detener procesos por ahorro de batería o políticas del fabricante.
-- El teléfono debe permanecer encendido y conectado a Internet para servir una página continuamente.
-- La publicación pública necesitará un túnel saliente autenticado, control de dominios, HTTPS y reglas de acceso.
-- Antes de producción se requieren pruebas de concurrencia, carga, manejo de errores, reinicio del servicio, consumo de batería y auditoría de seguridad.
-
-## Estructura
-
-- `MainActivity.kt`: panel de administración.
-- `ZipSiteImporter.kt`: importación y extracción segura.
-- `LocalWebServer.kt`: servidor HTTP estático.
-- `HostingService.kt`: servicio foreground Android.
-- `HostingRegistry.kt`: registro de servidores activos.
-- `ProjectStore.kt`: persistencia local de proyectos.
-
-## Marca
-
-Nexora Digital — Nexora PocketHost.
+PocketHost es un servidor de páginas estáticas alimentado por el teléfono. La accesibilidad desde Internet depende de la conectividad real y las reglas de red del proveedor; la app no puede eliminar restricciones CGNAT o bloqueos del operador sin introducir infraestructura intermediaria.
