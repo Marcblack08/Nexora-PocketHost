@@ -142,7 +142,7 @@ object NetworkPortMapper {
 <NewLeaseDuration>$lease</NewLeaseDuration></u:AddPortMapping>"""
         val response = soap(service, "AddPortMapping", body) ?: return null
         if (response.contains("errorCode")) return null
-        return externalAddress(service)
+        return externalAddress(service) ?: "Dirección externa no informada"
     }
 
     private fun deleteUpnpMapping(service: IgdService, port: Int): Boolean {
@@ -167,7 +167,7 @@ object NetworkPortMapper {
             connection.requestMethod = "POST"
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"")
-            connection.setRequestProperty("SOAPAction", "\" ${service.serviceType}#$action\"".trim())
+            connection.setRequestProperty("SOAPAction", "\"${service.serviceType}#$action\"")
             val envelope = """<?xml version="1.0"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
 <s:Body>$body</s:Body></s:Envelope>"""
