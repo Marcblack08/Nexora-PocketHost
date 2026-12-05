@@ -534,16 +534,23 @@ private fun NetworkScreen(addresses: List<NetworkAddress>, externalHost: String,
         if (addresses.isEmpty()) InfoCard("Sin direcciones de red", "Conecta el teléfono a Wi-Fi o datos móviles y vuelve a esta pantalla.")
         addresses.forEach { address ->
             Surface(color = Panel, shape = RoundedCornerShape(13.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 7.dp)) {
-                Column(Modifier.padding(12.dp)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(address.label, color = Muted, fontSize = 9.sp)
                     Text(address.address, color = if (address.isPublicRoutable) Green else Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("Interfaz: ${address.interfaceName} · ${address.networkType}", color = Muted, fontSize = 9.sp)
+                    Text(address.recommendation, color = Color(0xFFE9D5FF), fontSize = 10.sp)
                 }
             }
         }
-        Section("ACCESO DESDE OTROS PAÍSES")
-        InfoCard("Dirección externa", if (externalHost.isBlank()) "No configurada. Introduce tu IPv4 pública en Ajustes o usa una IPv6 global detectada arriba." else externalHost)
-        InfoCard("Lo que debe permitir la red", "Router Wi-Fi: reenvío del puerto del proyecto a la IP local del teléfono. Red móvil: el operador debe permitir conexiones entrantes y no utilizar CGNAT. IPv6: también debe permitir el puerto en su firewall.")
-        InfoCard("Comprobación obligatoria", "Inicia un proyecto y prueba desde otro teléfono usando datos móviles. La etiqueta EN LÍNEA solo confirma que el servidor está funcionando en el dispositivo; no prueba que Internet pueda alcanzarlo.")
+        Section("ALTERNATIVAS DE CONEXIÓN DIRECTA")
+        InfoCard("1 · IPv4 pública en el teléfono", "Si el operador asigna IPv4 pública real y permite conexiones entrantes, comparte la dirección pública y el puerto TCP del proyecto. Una IPv4 detectada en la interfaz todavía debe probarse desde otra red.")
+        InfoCard("2 · IPv4 privada por Wi-Fi", "Reserva la IP local del teléfono en el router y crea una regla TCP: puerto externo del proyecto → misma IP local → mismo puerto. Usa la IP WAN del router como dirección pública. Si la WAN está en 100.64.0.0/10 o en otra red privada, consulta al operador: puede haber doble NAT o CGNAT.")
+        InfoCard("3 · UPnP / NAT-PMP", "Algunos routers permiten abrir puertos automáticamente, pero PocketHost todavía no solicita mapeos UPnP/NAT-PMP. Si el router no ofrece una API local segura o el operador bloquea el tráfico, configura el reenvío manualmente.")
+        InfoCard("4 · IPv6 global", "Comparte la IPv6 global entre corchetes y el puerto del proyecto. No requiere NAT ni reenvío NAT, pero el firewall IPv6 del teléfono, router y operador debe permitir TCP entrante. La dirección puede cambiar; vuelve a comprobarla tras cambiar de red.")
+        InfoCard("5 · IPv6 en router", "Activa IPv6 en el router, confirma que el teléfono recibe una dirección global (2000::/3) y crea una regla de firewall IPv6 para el puerto TCP del proyecto hacia el dispositivo. No uses direcciones ULA fc00::/7.")
+        InfoCard("6 · CGNAT o puertos bloqueados", "No existe una técnica de aplicación que atraviese CGNAT manteniendo una conexión exclusivamente directa. Solicita al operador salir de CGNAT, una IPv4 pública dinámica/estática o usa IPv6 global con firewall entrante permitido.")
+        InfoCard("Prueba real desde Internet", "Inicia el proyecto y abre su URL desde otro teléfono usando datos móviles de otro operador. La app no declara un puerto como público solo por detectar una IP global: el firewall, el router y el operador deben permitir la conexión.")
+        InfoCard("Puertos", "Los proyectos usan puertos TCP 8081–8180. No basta con abrir UDP. En IPv4 con router, reenvía el puerto exacto de cada proyecto; en IPv6 permite ese puerto en el firewall.")
         Button(onClick = onSettings, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
             Icon(Icons.Default.Settings, null)
             Spacer(Modifier.width(6.dp))
