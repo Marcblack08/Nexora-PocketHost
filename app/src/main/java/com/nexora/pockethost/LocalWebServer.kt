@@ -4,37 +4,72 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.net.BindException
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-class LocalWebServer(private val id: String, private val root: File, private val port: Int) {
+/**
+ * Read-only static HTTP server. It listens on all Android network interfaces so
+ * devices on the LAN (and a properly routed public connection) can reach it.
+ * It never executes server-side code from an imported ZIP.
+ */
+class LocalWebServer(
+    private val id: String,
+    private val root: File,
+    private val port: Int,
+    maxWorkers: Int = (Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
+) {
     private val running = AtomicBoolean(false)
-    private val workers = Executors.newCachedThreadPool()
+    private val workers = ThreadPoolExecutor(
+        1,
+        maxWorkers.coerceIn(1, 4),
+        30L,
+        TimeUnit.SECONDS,
+        ArrayBlockingQueue(48),
+        { task -> Thread(task, "PocketHost-worker-$port").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy()
+    )
+
     @Volatile private var socket: ServerSocket? = null
 
-    fun isRunning(): Boolean = running.get() && socket?.isBound == true && socket?.isClosed == false
+    fun isRunning(): Boolean =
+        running.get() && socket?.isBound == true && socket?.isClosed == false
 
     fun start(onStarted: () -> Unit, onError: (String) -> Unit) {
         if (!running.compareAndSet(false, true)) return
         Thread({
             try {
-                if (!root.isDirectory || !File(root, "index.html").isFile) {
-                    throw IllegalStateException("No se encontró index.html en la carpeta del sitio.")
+                require(root.isDirectory && File(root, "index.html").isFile) {
+                    "No se encontró index.html en la carpeta del sitio."
                 }
-                val server = ServerSocket(port)
+                val server = ServerSocket()
+                server.reuseAddress = true
+                server.bind(InetSocketAddress("0.0.0.0", port), 64)
                 socket = server
+                HostingStats.serverStarted(id)
                 onStarted()
-                while (running.get()) handle(server.accept())
+
+                while (running.get()) {
+                    val client = server.accept()
+                    try {
+                        workers.execute { handle(client) }
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
+                        HostingStats.overloaded(id)
+                        writeBusyAndClose(client)
+                    }
+                }
             } catch (e: Exception) {
                 if (running.get()) {
                     running.set(false)
                     val message = when (e) {
-                        is BindException -> "El puerto $port está ocupado. Detén el otro servidor o vuelve a intentarlo."
+                        is BindException -> "El puerto $port está ocupado. Cierra el otro servidor o cambia el puerto."
                         is SecurityException -> "Android bloqueó el servidor: ${e.message ?: "permiso denegado"}"
-                        else -> e.message ?: "Error desconocido al iniciar el servidor."
+                        else -> e.message ?: "Error al iniciar el servidor."
                     }
                     onError(message)
                 }
@@ -45,58 +80,148 @@ class LocalWebServer(private val id: String, private val root: File, private val
                 workers.shutdownNow()
                 HostingRegistry.onServerStopped(id)
             }
-        }, "PocketHost-$port").start()
+        }, "PocketHost-accept-$port").apply { isDaemon = true }.start()
     }
 
     private fun handle(client: Socket) {
-        workers.execute {
-            client.use { c ->
-                try {
-                    c.soTimeout = 8000
-                    val input = BufferedInputStream(c.getInputStream())
-                    val output = BufferedOutputStream(c.getOutputStream())
-                    val line = readLine(input) ?: return@execute
-                    val parts = line.split(" ")
-                    if (parts.size < 2) return@execute
-                    if (parts[0] != "GET" && parts[0] != "HEAD") {
-                        response(output, 405, "Method Not Allowed", "text/plain", "Método no permitido".toByteArray()); return@execute
+        HostingStats.connectionOpened(id)
+        client.use { connection ->
+            try {
+                connection.soTimeout = 10_000
+                val input = BufferedInputStream(connection.getInputStream())
+                val output = BufferedOutputStream(connection.getOutputStream())
+                val requestLine = readLine(input) ?: return
+                val parts = requestLine.split(' ', limit = 3)
+                if (parts.size < 2) {
+                    sendText(output, 400, "Bad Request", "Solicitud HTTP no válida")
+                    return
+                }
+
+                val method = parts[0]
+                if (method != "GET" && method != "HEAD") {
+                    sendText(output, 405, "Method Not Allowed", "Solo se permiten GET y HEAD")
+                    HostingStats.response(id, connection.inetAddress?.hostAddress, "/", 405, 0)
+                    return
+                }
+
+                val encodedPath = parts[1].substringBefore('?').ifBlank { "/" }
+                val decodedPath = try {
+                    URLDecoder.decode(encodedPath.replace("+", "%2B"), "UTF-8")
+                } catch (_: Exception) {
+                    sendText(output, 400, "Bad Request", "Ruta no válida")
+                    HostingStats.response(id, connection.inetAddress?.hostAddress, "/", 400, 0)
+                    return
+                }
+
+                val relativePath = decodedPath.removePrefix("/").ifBlank { "index.html" }
+                val segments = relativePath.split('/')
+                if (segments.any { segment ->
+                        segment.startsWith(".") ||
+                        segment.equals("node_modules", true) ||
+                        segment.equals("__MACOSX", true)
+                    }) {
+                    sendText(output, 404, "Not Found", "Recurso no encontrado")
+                    HostingStats.response(id, connection.inetAddress?.hostAddress, decodedPath, 404, 0)
+                    return
+                }
+
+                val base = root.canonicalFile
+                var file = File(base, relativePath).canonicalFile
+                if (file.path != base.path && !file.path.startsWith(base.path + File.separator)) {
+                    sendText(output, 403, "Forbidden", "Acceso denegado")
+                    HostingStats.response(id, connection.inetAddress?.hostAddress, decodedPath, 403, 0)
+                    return
+                }
+                if (file.isDirectory) file = File(file, "index.html").canonicalFile
+                if (!file.isFile || !file.path.startsWith(base.path + File.separator)) {
+                    sendText(output, 404, "Not Found", "Recurso no encontrado")
+                    HostingStats.response(id, connection.inetAddress?.hostAddress, decodedPath, 404, 0)
+                    return
+                }
+
+                val contentType = mime(file.extension)
+                val header = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: $contentType\r\n" +
+                    "Content-Length: ${file.length()}\r\n" +
+                    "Connection: close\r\n" +
+                    "X-Content-Type-Options: nosniff\r\n" +
+                    "Referrer-Policy: strict-origin-when-cross-origin\r\n" +
+                    "Cache-Control: no-cache\r\n\r\n"
+                output.write(header.toByteArray(Charsets.US_ASCII))
+                var sent = 0L
+                if (method == "GET") {
+                    file.inputStream().buffered().use { source ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            sent += count
+                        }
                     }
-                    val path = URLDecoder.decode(parts[1].substringBefore('?'), "UTF-8").ifBlank { "/" }
-                    val relative = path.removePrefix("/").ifBlank { "index.html" }
-                    val base = root.canonicalFile
-                    var file = File(base, relative).canonicalFile
-                    if (file.path != base.path && !file.path.startsWith(base.path + File.separator)) {
-                        response(output, 403, "Forbidden", "text/plain", "Acceso denegado".toByteArray()); return@execute
-                    }
-                    if (file.isDirectory) file = File(file, "index.html").canonicalFile
-                    if (!file.isFile || !file.path.startsWith(base.path)) {
-                        response(output, 404, "Not Found", "text/plain; charset=utf-8", "Archivo no encontrado".toByteArray()); return@execute
-                    }
-                    output.write("HTTP/1.1 200 OK\r\nContent-Type: ${mime(file.extension)}\r\nContent-Length: ${file.length()}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n".toByteArray())
-                    if (parts[0] == "GET") file.inputStream().use { it.copyTo(output) }
-                    output.flush()
-                } catch (_: Exception) {}
+                }
+                output.flush()
+                HostingStats.response(id, connection.inetAddress?.hostAddress, decodedPath, 200, sent)
+            } catch (_: java.net.SocketTimeoutException) {
+                // A slow or idle client is closed without keeping a worker forever.
+            } catch (_: Exception) {
+                // Broken clients are isolated; the accept loop remains alive.
+            } finally {
+                HostingStats.connectionClosed(id)
             }
         }
     }
 
     private fun readLine(input: BufferedInputStream): String? {
-        val bytes = ArrayList<Byte>()
+        val bytes = ArrayList<Byte>(128)
+        var terminated = false
         while (bytes.size < 8192) {
-            val b = input.read(); if (b < 0 || b == 10) break
-            if (b != 13) bytes.add(b.toByte())
+            val value = input.read()
+            if (value < 0) {
+                terminated = true
+                break
+            }
+            if (value == 10) {
+                terminated = true
+                break
+            }
+            if (value != 13) bytes.add(value.toByte())
         }
+        if (!terminated) return null
         return if (bytes.isEmpty()) null else bytes.toByteArray().toString(Charsets.UTF_8)
     }
-    private fun response(out: BufferedOutputStream, code: Int, reason: String, type: String, body: ByteArray) {
-        out.write("HTTP/1.1 $code $reason\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
-        out.write(body); out.flush()
+
+    private fun sendText(
+        output: BufferedOutputStream,
+        code: Int,
+        reason: String,
+        bodyText: String
+    ) {
+        val body = bodyText.toByteArray(Charsets.UTF_8)
+        val header = "HTTP/1.1 $code $reason\r\n" +
+            "Content-Type: text/plain; charset=utf-8\r\n" +
+            "Content-Length: ${body.size}\r\n" +
+            "Connection: close\r\n" +
+            "X-Content-Type-Options: nosniff\r\n\r\n"
+        output.write(header.toByteArray(Charsets.US_ASCII))
+        output.write(body)
+        output.flush()
     }
-    private fun mime(ext: String) = when (ext.lowercase()) {
+
+    private fun writeBusyAndClose(client: Socket) {
+        try {
+            client.use {
+                val output = BufferedOutputStream(it.getOutputStream())
+                sendText(output, 503, "Service Unavailable", "Servidor ocupado. Intenta de nuevo.")
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun mime(extension: String) = when (extension.lowercase()) {
         "html", "htm" -> "text/html; charset=utf-8"
         "css" -> "text/css; charset=utf-8"
         "js", "mjs" -> "text/javascript; charset=utf-8"
-        "json" -> "application/json"
+        "json" -> "application/json; charset=utf-8"
         "svg" -> "image/svg+xml"
         "png" -> "image/png"
         "jpg", "jpeg" -> "image/jpeg"
@@ -105,8 +230,13 @@ class LocalWebServer(private val id: String, private val root: File, private val
         "ico" -> "image/x-icon"
         "woff" -> "font/woff"
         "woff2" -> "font/woff2"
+        "ttf" -> "font/ttf"
         "pdf" -> "application/pdf"
         "txt" -> "text/plain; charset=utf-8"
+        "mp4" -> "video/mp4"
+        "webm" -> "video/webm"
+        "mp3" -> "audio/mpeg"
+        "ogg" -> "audio/ogg"
         else -> "application/octet-stream"
     }
 
