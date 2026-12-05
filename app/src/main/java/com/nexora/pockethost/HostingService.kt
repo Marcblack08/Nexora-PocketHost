@@ -18,6 +18,7 @@ class HostingService : Service() {
         }
         startForeground(ID, notification())
     }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             START -> {
@@ -25,7 +26,11 @@ class HostingService : Service() {
                 val name = intent.getStringExtra(EXTRA_NAME) ?: "Sitio web"
                 val port = intent.getIntExtra(EXTRA_PORT, 8081)
                 val folder = File(filesDir, "sites/$id")
-                if (folder.isDirectory) HostingRegistry.start(SiteProject(id, name, port, System.currentTimeMillis()), folder)
+                if (folder.isDirectory) {
+                    val profile = DeviceProfileProvider.read(applicationContext)
+                    val maxWorkers = if (profile.lowRamDevice || profile.totalMemoryMb < 2048) 2 else 4
+                    HostingRegistry.start(SiteProject(id, name, port, System.currentTimeMillis()), folder, maxWorkers)
+                }
                 updateNotification()
             }
             STOP -> {
@@ -33,18 +38,30 @@ class HostingService : Service() {
                 updateNotification()
                 if (HostingRegistry.runningCount() == 0) stopForeground(STOP_FOREGROUND_REMOVE)
             }
-            STOP_ALL -> { HostingRegistry.stopAll(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+            STOP_ALL -> {
+                HostingRegistry.stopAll()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
         }
         return START_STICKY
     }
+
     private fun notification(): Notification {
-        val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else Notification.Builder(this)
-        return b.setContentTitle("Nexora PocketHost")
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else Notification.Builder(this)
+        return builder.setContentTitle("Nexora PocketHost")
             .setContentText("${HostingRegistry.runningCount()} sitio(s) alojado(s)")
-            .setSmallIcon(android.R.drawable.stat_sys_upload_done).setOngoing(true).build()
+            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setOngoing(true)
+            .build()
     }
-    private fun updateNotification() = getSystemService(NotificationManager::class.java).notify(ID, notification())
+
+    private fun updateNotification() {
+        getSystemService(NotificationManager::class.java).notify(ID, notification())
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
+
     companion object {
         const val START = "com.nexora.pockethost.START"
         const val STOP = "com.nexora.pockethost.STOP"
