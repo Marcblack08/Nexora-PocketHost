@@ -17,10 +17,9 @@ class ProjectStore(context: Context) {
                 val port = o.getInt("port")
                 val createdAt = o.getLong("createdAt")
                 val slug = o.optString("slug").ifBlank { ProjectAddress.slugify(name) }
-                val workerName = o.optString("workerName").ifBlank { ProjectAddress.workerName(slug) }
-                val publicUrl = o.optString("publicUrl").ifBlank { ProjectAddress.publicUrl(workerName) }
-                val published = o.optBoolean("published", false)
-                add(SiteProject(id, name, port, createdAt, slug, workerName, publicUrl, published))
+                // Older 0.3 records may contain workerName/publicUrl/published.
+                // Those Cloudflare-only fields are intentionally ignored.
+                add(SiteProject(id, name, port, createdAt, slug))
             }
         }
     }
@@ -34,9 +33,6 @@ class ProjectStore(context: Context) {
                 put("port", p.port)
                 put("createdAt", p.createdAt)
                 put("slug", p.slug)
-                put("workerName", p.workerName)
-                put("publicUrl", p.publicUrl)
-                put("published", p.published)
             })
         }
         prefs.edit().putString("items", array.toString()).apply()
