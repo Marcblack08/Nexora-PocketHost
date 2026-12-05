@@ -8,7 +8,7 @@ import java.util.Collections
 data class NetworkAddress(
     val address: String,
     val label: String,
-    val isGlobalIpv6: Boolean
+    val isPublicRoutable: Boolean
 ) {
     fun url(port: Int): String =
         if (address.contains(":")) "http://[$address]:$port" else "http://$address:$port"
@@ -24,18 +24,28 @@ object NetworkAddressProvider {
                     Collections.list(network.inetAddresses).asSequence().mapNotNull { ip ->
                         if (ip.isLoopbackAddress || ip.isLinkLocalAddress || ip.isMulticastAddress) return@mapNotNull null
                         when (ip) {
-                            is Inet4Address -> NetworkAddress(ip.hostAddress ?: return@mapNotNull null, "IPv4 · Red local", false)
+                            is Inet4Address -> {
+                                val bytes = ip.address.map { it.toInt() and 0xff }
+                                val carrierNat = bytes[0] == 100 && bytes[1] in 64..127
+                                val private = ip.isSiteLocalAddress || carrierNat
+                                val label = when {
+                                    carrierNat -> "IPv4 · Rango compartido / CGNAT probable"
+                                    private -> "IPv4 · Red privada local"
+                                    else -> "IPv4 · Pública asignada a la interfaz"
+                                }
+                                NetworkAddress(ip.hostAddress ?: return@mapNotNull null, label, !private)
+                            }
                             is Inet6Address -> {
                                 val host = ip.hostAddress?.substringBefore('%') ?: return@mapNotNull null
                                 val global = !ip.isSiteLocalAddress && !host.startsWith("fc", true) && !host.startsWith("fd", true)
-                                NetworkAddress(host, if (global) "IPv6 · Dirección global asignada" else "IPv6 · Red privada", global)
+                                NetworkAddress(host, if (global) "IPv6 · Dirección global asignada (firewall pendiente)" else "IPv6 · Red privada", global)
                             }
                             else -> null
                         }
                     }
                 }
                 .distinctBy { it.address }
-                .sortedWith(compareBy<NetworkAddress> { !it.isGlobalIpv6 }.thenBy { it.address })
+                .sortedWith(compareBy<NetworkAddress> { !it.isPublicRoutable }.thenBy { it.address })
                 .toList()
         } catch (_: Exception) {
             emptyList()
@@ -43,8 +53,8 @@ object NetworkAddressProvider {
     }
 
     fun lanUrls(port: Int): List<String> =
-        addresses().filter { !it.isGlobalIpv6 }.map { it.url(port) }
+        addresses().filter { !it.isPublicRoutable }.map { it.url(port) }
 
-    fun globalIpv6Urls(port: Int): List<String> =
-        addresses().filter { it.isGlobalIpv6 }.map { it.url(port) }
+    fun publicUrls(port: Int): List<String> =
+        addresses().filter { it.isPublicRoutable }.map { it.url(port) }
 }
