@@ -34,8 +34,8 @@ object DirectAccessSettingsStore {
                 "Nombre de host no válido."
             }
             val octets = host.split(".")
-            if (octets.size == 4 && octets.all { it.all(Char::isDigit) }) {
-                require(octets.all { it.toIntOrNull() in 0..255 }) { "IPv4 no válida." }
+            if (octets.size == 4 && octets.all { it.all { ch -> ch.isDigit() } }) {
+                require(octets.all { (it.toIntOrNull() ?: -1) in 0..255 }) { "IPv4 no válida." }
             }
         }
         return host
