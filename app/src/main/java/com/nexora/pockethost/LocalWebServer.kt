@@ -49,7 +49,7 @@ class LocalWebServer(
                 }
                 val server = ServerSocket()
                 server.reuseAddress = true
-                server.bind(InetSocketAddress("0.0.0.0", port), 64)
+                server.bind(InetSocketAddress("::", port), 64)
                 socket = server
                 HostingStats.serverStarted(id)
                 onStarted()
