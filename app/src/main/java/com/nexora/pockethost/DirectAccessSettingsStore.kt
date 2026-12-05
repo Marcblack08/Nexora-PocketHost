@@ -12,7 +12,7 @@ object DirectAccessSettingsStore {
             .orEmpty()
 
     fun saveHost(context: Context, value: String) {
-        val normalized = normalizeHost(value)
+        val normalized = if (value.isBlank()) "" else normalizeHost(value)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(HOST, normalized).apply()
     }
