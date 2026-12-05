@@ -15,8 +15,13 @@ object HostingRegistry {
     fun stats(id: String): StatsSnapshot = HostingStats.snapshot(id)
 
     @Synchronized
-    fun start(project: SiteProject, folder: File, maxWorkers: Int = 2) {
+    fun start(project: SiteProject, folder: File, maxWorkers: Int = 2, maxRunningSites: Int = 1) {
         if (servers[project.id]?.isRunning() == true) return
+        if (!servers.containsKey(project.id) && servers.size >= maxRunningSites.coerceAtLeast(1)) {
+            errors[project.id] = "Este teléfono admite hasta $maxRunningSites sitio(s) simultáneo(s) en el perfil actual. Detén otro sitio para liberar memoria."
+            listener?.invoke()
+            return
+        }
         errors.remove(project.id)
         HostingStats.reset(project.id)
         val server = LocalWebServer(project.id, folder, project.port, maxWorkers)
