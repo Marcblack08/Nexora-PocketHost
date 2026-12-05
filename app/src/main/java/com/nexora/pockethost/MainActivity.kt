@@ -75,6 +75,8 @@ private fun PocketHostApp() {
     var showNameDialog by remember { mutableStateOf(false) }
     var externalHost by remember { mutableStateOf(DirectAccessSettingsStore.loadHost(context)) }
     var hostDraft by remember { mutableStateOf(externalHost) }
+    var portMappingMessage by remember { mutableStateOf<String?>(null) }
+    var mappingBusy by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val handler = Handler(Looper.getMainLooper())
@@ -231,7 +233,43 @@ private fun PocketHostApp() {
                         projects, addresses, externalHost, busy, ::importZip,
                         ::startProject, ::stopProject, { deleteTarget = it }, ::openLocal, ::shareProject
                     )
-                    Screen.NETWORK -> NetworkScreen(addresses, externalHost, { screen = Screen.SETTINGS })
+                    Screen.NETWORK -> NetworkScreen(
+                        addresses, externalHost, projects, mappingBusy, portMappingMessage,
+                        { screen = Screen.SETTINGS },
+                        { project ->
+                            if (!HostingRegistry.isRunning(project.id)) {
+                                portMappingMessage = "Primero inicia el proyecto para que el puerto TCP tenga un servicio escuchando."
+                            } else {
+                                mappingBusy = true
+                                portMappingMessage = "Buscando router UPnP/NAT-PMP y solicitando el mapeo TCP..."
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        NetworkPortMapper.mapTcpPort(context, project.port, 3600)
+                                    }
+                                    mappingBusy = false
+                                    portMappingMessage = buildString {
+                                        append(result.message)
+                                        append("\nProtocolo: ").append(result.protocol)
+                                        result.gateway?.let { append("\nRouter: ").append(it) }
+                                        result.localAddress?.let { append("\nTeléfono: ").append(it) }
+                                        result.externalAddress?.let { append("\nIP externa: ").append(it) }
+                                        result.externalPort?.let { append("\nPuerto externo TCP: ").append(it) }
+                                        append("\nLa regla tiene una duración solicitada de 1 hora. Comprueba el acceso desde otra red.")
+                                    }
+                                }
+                            }
+                        },
+                        { project ->
+                            mappingBusy = true
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    NetworkPortMapper.removeTcpPort(context, project.port)
+                                }
+                                mappingBusy = false
+                                portMappingMessage = result.message
+                            }
+                        }
+                    )
                     Screen.STATS -> StatsScreen(projects, refresh)
                     Screen.SETTINGS -> SettingsScreen(
                         hostDraft, { hostDraft = it }, {
@@ -527,7 +565,16 @@ private fun ProjectsScreen(
 }
 
 @Composable
-private fun NetworkScreen(addresses: List<NetworkAddress>, externalHost: String, onSettings: () -> Unit) {
+private fun NetworkScreen(
+    addresses: List<NetworkAddress>,
+    externalHost: String,
+    projects: List<SiteProject>,
+    mappingBusy: Boolean,
+    mappingMessage: String?,
+    onSettings: () -> Unit,
+    onMapPort: (SiteProject) -> Unit,
+    onRemovePort: (SiteProject) -> Unit
+) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(17.dp)) {
         HeroCard()
         Section("DIRECCIONES DEL TELÉFONO")
@@ -537,27 +584,43 @@ private fun NetworkScreen(addresses: List<NetworkAddress>, externalHost: String,
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(address.label, color = Muted, fontSize = 9.sp)
                     Text(address.address, color = if (address.isPublicRoutable) Green else Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    Text("Interfaz: ${address.interfaceName} · ${address.networkType}", color = Muted, fontSize = 9.sp)
+                    Text("Interfaz: " + address.interfaceName + " · " + address.networkType, color = Muted, fontSize = 9.sp)
                     Text(address.recommendation, color = Color(0xFFE9D5FF), fontSize = 10.sp)
                 }
             }
         }
-        Section("ALTERNATIVAS DE CONEXIÓN DIRECTA")
-        InfoCard("1 · IPv4 pública en el teléfono", "Si el operador asigna IPv4 pública real y permite conexiones entrantes, comparte la dirección pública y el puerto TCP del proyecto. Una IPv4 detectada en la interfaz todavía debe probarse desde otra red.")
-        InfoCard("2 · IPv4 privada por Wi-Fi", "Reserva la IP local del teléfono en el router y crea una regla TCP: puerto externo del proyecto → misma IP local → mismo puerto. Usa la IP WAN del router como dirección pública. Si la WAN está en 100.64.0.0/10 o en otra red privada, consulta al operador: puede haber doble NAT o CGNAT.")
-        InfoCard("3 · UPnP / NAT-PMP", "Algunos routers permiten abrir puertos automáticamente, pero PocketHost todavía no solicita mapeos UPnP/NAT-PMP. Si el router no ofrece una API local segura o el operador bloquea el tráfico, configura el reenvío manualmente.")
-        InfoCard("4 · IPv6 global", "Comparte la IPv6 global entre corchetes y el puerto del proyecto. No requiere NAT ni reenvío NAT, pero el firewall IPv6 del teléfono, router y operador debe permitir TCP entrante. La dirección puede cambiar; vuelve a comprobarla tras cambiar de red.")
-        InfoCard("5 · IPv6 en router", "Activa IPv6 en el router, confirma que el teléfono recibe una dirección global (2000::/3) y crea una regla de firewall IPv6 para el puerto TCP del proyecto hacia el dispositivo. No uses direcciones ULA fc00::/7.")
-        InfoCard("6 · CGNAT o puertos bloqueados", "No existe una técnica de aplicación que atraviese CGNAT manteniendo una conexión exclusivamente directa. Solicita al operador salir de CGNAT, una IPv4 pública dinámica/estática o usa IPv6 global con firewall entrante permitido.")
-        InfoCard("Prueba real desde Internet", "Inicia el proyecto y abre su URL desde otro teléfono usando datos móviles de otro operador. La app no declara un puerto como público solo por detectar una IP global: el firewall, el router y el operador deben permitir la conexión.")
-        InfoCard("Puertos", "Los proyectos usan puertos TCP 8081–8180. No basta con abrir UDP. En IPv4 con router, reenvía el puerto exacto de cada proyecto; en IPv6 permite ese puerto en el firewall.")
+        Section("MAPEO AUTOMÁTICO DEL ROUTER")
+        InfoCard("UPnP IGD / NAT-PMP", "Solo se usa en Wi-Fi y únicamente después de pulsar el botón. Solicita al router una regla TCP temporal de 1 hora. No se contacta con servidores externos ni se crea un túnel. Algunos routers desactivan estas funciones.")
+        projects.forEach { project ->
+            Surface(color = Panel, shape = RoundedCornerShape(13.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(project.name + " · TCP " + project.port, color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(if (HostingRegistry.isRunning(project.id)) "Servidor activo" else "Servidor detenido: inicia el proyecto antes de abrir el puerto.", color = Muted, fontSize = 10.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { onMapPort(project) }, enabled = !mappingBusy && HostingRegistry.isRunning(project.id), modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+                            Text("ABRIR TCP EN ROUTER", fontSize = 9.sp)
+                        }
+                        OutlinedButton(onClick = { onRemovePort(project) }, enabled = !mappingBusy, modifier = Modifier.weight(1f)) {
+                            Text("CERRAR REGLA", fontSize = 9.sp)
+                        }
+                    }
+                }
+            }
+        }
+        if (mappingBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        mappingMessage?.let { InfoCard("Resultado del router", it) }
+        Section("ACCESO DESDE OTROS PAÍSES")
+        InfoCard("IPv4 pública", "Si el router tiene IPv4 pública y acepta la regla TCP, el acceso directo puede funcionar. Si la WAN del router está en 10/8, 172.16/12, 192.168/16 o 100.64/10, puede existir doble NAT o CGNAT.")
+        InfoCard("IPv6 global", "Usa una IPv6 global unicast y permite el puerto TCP en el firewall IPv6 del router y del operador. UPnP/NAT-PMP IPv4 no abre automáticamente el firewall IPv6.")
+        InfoCard("CGNAT", "El mapeo del router doméstico no atraviesa el CGNAT del operador. Solicita IPv4 pública o conectividad IPv6 entrante a tu proveedor.")
+        InfoCard("Prueba real", "La respuesta UPnP/NAT-PMP solo confirma que el router aceptó la regla. No demuestra que el puerto sea accesible desde Internet. Prueba desde otro teléfono usando datos móviles de otro operador.")
         Button(onClick = onSettings, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
             Icon(Icons.Default.Settings, null)
             Spacer(Modifier.width(6.dp))
             Text("CONFIGURAR DIRECCIÓN EXTERNA")
         }
         Spacer(Modifier.height(9.dp))
-        Text("Sin nube, proxy, túnel ni hosting de terceros. La conexión es directa cuando el operador/router lo permite.", color = Muted, fontSize = 10.sp)
+        Text("Conexión directa únicamente: sin nube, proxy, túnel ni hosting de terceros.", color = Muted, fontSize = 10.sp)
     }
 }
 
