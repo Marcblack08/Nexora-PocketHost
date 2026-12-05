@@ -12,12 +12,14 @@ object HostingRegistry {
     fun isRunning(id: String) = servers[id]?.isRunning() == true
     fun runningCount() = servers.values.count { it.isRunning() }
     fun error(id: String): String? = errors[id]
+    fun stats(id: String): StatsSnapshot = HostingStats.snapshot(id)
 
     @Synchronized
-    fun start(project: SiteProject, folder: File) {
+    fun start(project: SiteProject, folder: File, maxWorkers: Int = 2) {
         if (servers[project.id]?.isRunning() == true) return
         errors.remove(project.id)
-        val server = LocalWebServer(project.id, folder, project.port)
+        HostingStats.reset(project.id)
+        val server = LocalWebServer(project.id, folder, project.port, maxWorkers)
         servers[project.id] = server
         server.start(
             onStarted = { listener?.invoke() },
@@ -32,7 +34,6 @@ object HostingRegistry {
 
     fun stop(id: String) {
         servers.remove(id)?.stop()
-        errors.remove(id)
         listener?.invoke()
     }
 
