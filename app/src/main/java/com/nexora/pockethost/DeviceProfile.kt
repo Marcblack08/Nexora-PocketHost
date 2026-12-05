@@ -19,7 +19,7 @@ object DeviceProfileProvider {
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val memory = ActivityManager.MemoryInfo()
         activityManager.getMemoryInfo(memory)
-        val lowRam = activityManager.isLowRamDevice
+        val lowRam = activityManager.isLowRamDevice || memory.totalMem < 2L * 1024 * 1024 * 1024
         val battery = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         val level = if (Build.VERSION.SDK_INT >= 21) battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 } else null
         val processors = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
@@ -29,7 +29,7 @@ object DeviceProfileProvider {
             totalMemoryMb = memory.totalMem / (1024 * 1024),
             availableMemoryMb = memory.availMem / (1024 * 1024),
             batteryPercent = level,
-            recommendedConnections = if (lowRam || memory.totalMem < 2L * 1024 * 1024 * 1024) 4 else 12
+            recommendedConnections = if (lowRam) 2 else 4
         )
     }
 }
