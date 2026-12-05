@@ -148,7 +148,7 @@ private fun PocketHostApp() {
 
     fun directLink(project: SiteProject): String? {
         DirectAccessSettingsStore.directUrl(project, externalHost)?.let { return it }
-        return addresses.firstOrNull { it.isGlobalIpv6 }?.url(project.port)
+        return addresses.firstOrNull { it.isPublicRoutable }?.url(project.port)
     }
 
     fun shareProject(project: SiteProject) {
@@ -334,7 +334,7 @@ private fun HomeScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Metric("PROYECTOS", projects.size.toString(), Icons.Default.Folder, Modifier.weight(1f))
             Metric("EN LÍNEA", online.toString(), Icons.Default.Dns, Modifier.weight(1f))
-            Metric("CONECTADOS", active.toString(), Icons.Default.People, Modifier.weight(1f))
+            Metric("CONEXIONES", active.toString(), Icons.Default.People, Modifier.weight(1f))
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -450,9 +450,9 @@ private fun ProjectCard(
     onOpen: () -> Unit,
     onShare: () -> Unit
 ) {
-    val lan = addresses.firstOrNull { !it.isGlobalIpv6 }
+    val lan = addresses.firstOrNull { !it.isPublicRoutable }
     val direct = DirectAccessSettingsStore.directUrl(project, externalHost)
-        ?: addresses.firstOrNull { it.isGlobalIpv6 }?.url(project.port)
+        ?: addresses.firstOrNull { it.isPublicRoutable }?.url(project.port)
     Surface(color = Panel, shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)), modifier = Modifier.fillMaxWidth().padding(bottom = 9.dp)) {
         Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -536,7 +536,7 @@ private fun NetworkScreen(addresses: List<NetworkAddress>, externalHost: String,
             Surface(color = Panel, shape = RoundedCornerShape(13.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 7.dp)) {
                 Column(Modifier.padding(12.dp)) {
                     Text(address.label, color = Muted, fontSize = 9.sp)
-                    Text(address.address, color = if (address.isGlobalIpv6) Green else Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(address.address, color = if (address.isPublicRoutable) Green else Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -565,7 +565,7 @@ private fun StatsScreen(projects: List<SiteProject>, refresh: Int) {
         HeroCard()
         Section("ESTADÍSTICAS EN VIVO")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Metric("CONECTADOS", totalActive.toString(), Icons.Default.People, Modifier.weight(1f))
+            Metric("EN CURSO", totalActive.toString(), Icons.Default.People, Modifier.weight(1f))
             Metric("SOLICITUDES", totalRequests.toString(), Icons.Default.BarChart, Modifier.weight(1f))
         }
         Spacer(Modifier.height(7.dp))
@@ -611,15 +611,15 @@ private fun SettingsScreen(
         Section("IP PÚBLICA / HOST EXTERNO")
         Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("Dirección externa (opcional)", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("IPv4 pública, IPv6 o host (opcional)", color = Color.White, fontWeight = FontWeight.Bold)
                 Text("Introduce una IPv4 pública sin protocolo ni puerto. También puedes dejarlo vacío. La app no consulta servicios externos para descubrir tu IP.", color = Muted, fontSize = 10.sp)
                 OutlinedTextField(
                     value = hostDraft,
                     onValueChange = onHostChange,
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("Ej. 203.0.113.10") },
-                    placeholder = { Text("IP pública") }
+                    label = { Text("IP pública o host") },
+                    placeholder = { Text("Ej. 203.0.113.10") }
                 )
                 Button(onClick = onSave, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
                     Icon(Icons.Default.Save, null)
