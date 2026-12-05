@@ -11,7 +11,8 @@ data class DeviceProfile(
     val totalMemoryMb: Long,
     val availableMemoryMb: Long,
     val batteryPercent: Int?,
-    val recommendedConnections: Int
+    val recommendedConnections: Int,
+    val recommendedSites: Int
 )
 
 object DeviceProfileProvider {
@@ -29,7 +30,8 @@ object DeviceProfileProvider {
             totalMemoryMb = memory.totalMem / (1024 * 1024),
             availableMemoryMb = memory.availMem / (1024 * 1024),
             batteryPercent = level,
-            recommendedConnections = if (lowRam) 2 else 4
+            recommendedConnections = if (lowRam) 2 else 4,
+            recommendedSites = if (lowRam) 1 else 3
         )
     }
 }
