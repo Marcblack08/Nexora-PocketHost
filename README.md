@@ -1,6 +1,6 @@
 # Nexora PocketHost
 
-**Android 0.4.0** — convierte el propio teléfono Android en un servidor web para sitios estáticos importados mediante ZIP. No utiliza Vercel, Cloudflare, CDN, proxy, túnel ni alojamiento de terceros.
+**Android 0.5.0** — convierte el propio teléfono Android en un servidor web para sitios estáticos importados mediante ZIP. No utiliza Vercel, Cloudflare, CDN, proxy, túnel ni alojamiento de terceros.
 
 ## Funciones
 
@@ -9,7 +9,10 @@
 - Protección contra Zip Slip y acceso fuera de la carpeta del sitio.
 - Límites de importación: ZIP 100 MB, contenido extraído 250 MB y 5.000 entradas.
 - Servidor HTTP en el teléfono, puerto por proyecto entre 8081 y 8180.
-- Escucha en las interfaces de red del dispositivo para acceso desde la LAN y, cuando la red lo permite, acceso entrante directo.
+- Escucha en todas las interfaces mediante socket IPv6 comodín (`::`); la compatibilidad IPv4 dual-stack depende de Android y se debe validar en el dispositivo.
+- Diagnóstico ampliado de IPv4 privada, IPv4 pública global, rango CGNAT probable, IPv6 global unicast y direcciones especiales.
+- Clasificación por interfaz (Wi-Fi, datos móviles, Ethernet/USB) y recomendaciones por tipo de dirección.
+- Guía integrada para reenvío TCP IPv4, reserva DHCP, IPv6 global y firewall.
 - Perfil adaptativo de conexiones y límite de sitios simultáneos para teléfonos con RAM reducida.
 - Estadísticas en memoria: conexiones HTTP activas, solicitudes, IP distintas observadas, bytes servidos, rutas más solicitadas, respuestas 404 y rechazos por saturación.
 - Compatibilidad desde Android 8.0 (API 26).
@@ -29,9 +32,9 @@ El alias `nexora-nombre-del-proyecto` es un identificador interno del proyecto. 
 
 **Con IPv4:** el teléfono debe tener una ruta de salida en una red que permita conexiones entrantes. En Wi-Fi, el router debe tener una IPv4 pública y reenvío del puerto del proyecto hacia la IP local del teléfono. Si la conexión está detrás de CGNAT o el operador bloquea puertos entrantes, no será accesible directamente.
 
-**Con IPv6:** el dispositivo debe recibir una IPv6 global y la red debe permitir conexiones entrantes al puerto. La aplicación puede detectar una IPv6 asignada, pero no puede verificar el firewall del operador.
+**Con IPv6:** el dispositivo debe recibir una IPv6 global y la red debe permitir conexiones entrantes al puerto. La aplicación identifica IPv6 global unicast (2000::/3) y la separa de ULA (fc00::/7). La detección no verifica el firewall del operador, router o dispositivo.
 
-La app no consulta APIs externas para detectar tu IP pública y no configura automáticamente el router. Introduce la IPv4 pública manualmente en Ajustes cuando corresponda.
+La app no consulta APIs externas para detectar tu IP pública y no configura automáticamente el router. Introduce la IP pública o el host manualmente en Ajustes cuando corresponda. La clasificación local identifica direcciones candidatas, pero no prueba la accesibilidad desde Internet.
 
 ### Advertencia de seguridad
 
@@ -39,7 +42,7 @@ El servidor integrado utiliza HTTP sin TLS. No publiques contraseñas, paneles p
 
 El alias del proyecto no es un mecanismo de autenticación. Los contenidos publicados en una IP/puerto abierto deben considerarse públicos.
 
-## Estadísticas
+## Diagnóstico de conectividad directa (0.5.0)\n\n- IPv4 privada RFC1918: requiere acceso LAN o reenvío TCP en el router.\n- IPv4 compartida 100.64.0.0/10: CGNAT probable; solicita al operador IPv4 pública o salida de CGNAT.\n- IPv4 global: candidata, pero puede estar filtrada por firewall o por el operador.\n- IPv6 global unicast 2000::/3: candidata para acceso directo sin NAT; el firewall IPv6 debe permitir el puerto TCP del proyecto.\n- IPv6 ULA fc00::/7 y direcciones especiales: no son direcciones públicas de Internet.\n- Interfaces etiquetadas por nombre del sistema: Wi-Fi, datos móviles, Ethernet/USB u otra.\n\nNo existe una solución puramente local para atravesar CGNAT o un firewall del operador. La única alternativa compatible con conexión exclusivamente directa es obtener conectividad entrante real del ISP o del router. La app no puede garantizar que el puerto sea accesible desde otro país sin una prueba desde una red externa.\n\n## Estadísticas
 
 - **Conexiones activas:** conexiones HTTP que están siendo procesadas en ese instante; no equivale a usuarios conectados mediante sesión persistente.
 - **IP distintas:** cantidad de direcciones IP observadas durante la sesión del servidor. Una IP puede representar muchas personas o una sola persona puede cambiar de IP.
