@@ -115,6 +115,11 @@ class LocalWebServer(
 
                 val relativePath = decodedPath.removePrefix("/").ifBlank { "index.html" }
                 val segments = relativePath.split('/')
+                if (segments.any { it == ".." || it == "." }) {
+                    sendText(output, 403, "Forbidden", "Acceso denegado")
+                    HostingStats.response(id, connection.inetAddress?.hostAddress, decodedPath, 403, 0)
+                    return
+                }
                 if (segments.any { segment ->
                         segment.startsWith(".") ||
                         segment.equals("node_modules", true) ||
