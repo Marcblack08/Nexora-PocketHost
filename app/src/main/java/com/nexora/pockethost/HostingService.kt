@@ -29,7 +29,7 @@ class HostingService : Service() {
                 if (folder.isDirectory) {
                     val profile = DeviceProfileProvider.read(applicationContext)
                     val maxWorkers = if (profile.lowRamDevice || profile.totalMemoryMb < 2048) 2 else 4
-                    HostingRegistry.start(SiteProject(id, name, port, System.currentTimeMillis()), folder, maxWorkers)
+                    HostingRegistry.start(SiteProject(id, name, port, System.currentTimeMillis()), folder, maxWorkers, profile.recommendedSites)
                 }
                 updateNotification()
             }
