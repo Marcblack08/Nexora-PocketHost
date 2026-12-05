@@ -17,8 +17,8 @@ object ZipSiteImporter {
         val id = UUID.randomUUID().toString()
         val destination = File(context.filesDir, "sites/$id")
         check(destination.mkdirs()) { "No se pudo crear la carpeta del proyecto." }
+        val temp = File(context.cacheDir, "$id.zip")
         try {
-            val temp = File(context.cacheDir, "$id.zip")
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(temp).use { output ->
                     val buffer = ByteArray(8192)
@@ -79,22 +79,19 @@ object ZipSiteImporter {
             val port = (8081..8180).firstOrNull { it !in usedPorts }
                 ?: error("No hay puertos locales disponibles.")
             val slug = ProjectAddress.uniqueSlug(name, existing.map { it.slug }.toSet(), id.substring(0, 4))
-            val workerName = ProjectAddress.workerName(slug)
-            val publicUrl = ProjectAddress.publicUrl(workerName)
 
             return SiteProject(
                 id = id,
                 name = name,
                 port = port,
                 createdAt = System.currentTimeMillis(),
-                slug = slug,
-                workerName = workerName,
-                publicUrl = publicUrl,
-                published = false
+                slug = slug
             )
         } catch (e: Exception) {
             destination.deleteRecursively()
             throw e
+        } finally {
+            temp.delete()
         }
     }
 }
