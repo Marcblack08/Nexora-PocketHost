@@ -24,9 +24,19 @@ object DirectAccessSettingsStore {
             "Escribe solo la IP o el host, sin protocolo ni rutas."
         }
         val host = trimmed.removePrefix("[").removeSuffix("]").lowercase()
-        require(host.matches(Regex("^[a-z0-9.:-]+$"))) { "Dirección no válida." }
-        require(!host.startsWith(".") && !host.endsWith(".") && !host.contains("..")) {
-            "Nombre de host no válido."
+        if (host.contains(":")) {
+            require(host.matches(Regex("^[0-9a-f:]+$")) && host.count { it == ':' } >= 2) {
+                "IPv6 no válida."
+            }
+        } else {
+            require(host.matches(Regex("^[a-z0-9.-]+$"))) { "Dirección no válida." }
+            require(!host.startsWith(".") && !host.endsWith(".") && !host.contains("..")) {
+                "Nombre de host no válido."
+            }
+            val octets = host.split(".")
+            if (octets.size == 4 && octets.all { it.all(Char::isDigit) }) {
+                require(octets.all { it.toIntOrNull() in 0..255 }) { "IPv4 no válida." }
+            }
         }
         return host
     }
