@@ -636,6 +636,7 @@ private fun SettingsScreen(
                 InfoValue("RAM disponible", profile.availableMemoryMb.toString() + " MB")
                 InfoValue("CPU lógica", profile.processors.toString())
                 InfoValue("Conexiones de trabajo por sitio", profile.recommendedConnections.toString())
+                InfoValue("Sitios simultáneos recomendados", profile.recommendedSites.toString())
                 InfoValue("Batería", profile.batteryPercent?.let { it.toString() + "%" } ?: "No disponible")
             }
         }
