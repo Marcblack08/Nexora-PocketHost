@@ -3,7 +3,8 @@ package com.nexora.pockethost
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.widget.Toast
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -30,12 +31,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -50,7 +49,7 @@ private val Green = Color(0xFF6EE7B7)
 private val Danger = Color(0xFFFF8585)
 
 private enum class Screen(val label: String) {
-    HOME("Inicio"), PROJECTS("Proyectos"), SERVER("Servidor"), PUBLISH("Publicar"), SETTINGS("Ajustes")
+    HOME("Inicio"), PROJECTS("Proyectos"), NETWORK("Red"), STATS("Estadísticas"), SETTINGS("Ajustes")
 }
 
 class MainActivity : ComponentActivity() {
@@ -74,15 +73,23 @@ private fun PocketHostApp() {
     var deleteTarget by remember { mutableStateOf<SiteProject?>(null) }
     var projectNameInput by remember { mutableStateOf("") }
     var showNameDialog by remember { mutableStateOf(false) }
-    var cloudflareTokenInput by remember { mutableStateOf("") }
-    var hasCloudflareToken by remember { mutableStateOf(CloudflareTokenStore.hasToken(context)) }
-    var publishingProjectId by remember { mutableStateOf<String?>(null) }
+    var externalHost by remember { mutableStateOf(DirectAccessSettingsStore.loadHost(context)) }
+    var hostDraft by remember { mutableStateOf(externalHost) }
 
     DisposableEffect(Unit) {
-        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-        HostingRegistry.setListener { mainHandler.post { refresh++ } }
+        val handler = Handler(Looper.getMainLooper())
+        HostingRegistry.setListener { handler.post { refresh++ } }
         onDispose { HostingRegistry.setListener(null) }
     }
+    LaunchedEffect(Unit) {
+        while (true) {
+            refresh++
+            delay(2000L)
+        }
+    }
+
+    val addresses = remember(refresh) { NetworkAddressProvider.addresses() }
+    val profile = remember(refresh) { DeviceProfileProvider.read(context) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {
@@ -93,12 +100,14 @@ private fun PocketHostApp() {
                 }
                 projects = projects + project
                 store.save(projects)
-                screen = Screen.PROJECTS
                 projectNameInput = ""
-                message = "Proyecto importado. Se generó su dirección pública; publícalo en Cloudflare para que otras personas puedan verlo."
+                screen = Screen.PROJECTS
+                message = "Proyecto importado. Pulsa INICIAR para servirlo desde este teléfono. La dirección LAN aparece en la tarjeta."
             } catch (e: Exception) {
                 message = e.message ?: "No se pudo importar el ZIP."
-            } finally { busy = false }
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -107,59 +116,85 @@ private fun PocketHostApp() {
         showNameDialog = true
     }
 
-    fun publishProject(project: SiteProject) {
-        val token = CloudflareTokenStore.load(context)
-        if (token.isNullOrBlank()) {
-            screen = Screen.SETTINGS
-            message = "Configura primero tu token de Cloudflare en Ajustes."
-            return
+    fun startProject(project: SiteProject) {
+        val intent = Intent(context, HostingService::class.java).apply {
+            action = HostingService.START
+            putExtra(HostingService.EXTRA_ID, project.id)
+            putExtra(HostingService.EXTRA_NAME, project.name)
+            putExtra(HostingService.EXTRA_PORT, project.port)
         }
-        scope.launch {
-            publishingProjectId = project.id
-            try {
-                val url = withContext(Dispatchers.IO) {
-                    CloudflarePublisher.publish(
-                        project,
-                        File(context.filesDir, "sites/${project.id}"),
-                        token
-                    )
-                }
-                projects = projects.map { item ->
-                    if (item.id == project.id) item.copy(published = true) else item
-                }
-                store.save(projects)
-                message = "Página publicada correctamente.\\n$url"
-            } catch (e: Exception) {
-                message = e.message ?: "No se pudo publicar el proyecto en Cloudflare."
-            } finally {
-                publishingProjectId = null
-            }
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
+            else context.startService(intent)
+        } catch (e: Exception) {
+            message = e.message ?: "No se pudo iniciar el servidor."
         }
     }
 
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Purple, secondary = Cyan, background = Bg, surface = Panel,
-            onPrimary = Color.White, onBackground = Color.White, onSurface = Color.White
-        )
-    ) {
+    fun stopProject(project: SiteProject) {
+        context.startService(Intent(context, HostingService::class.java).apply {
+            action = HostingService.STOP
+            putExtra(HostingService.EXTRA_ID, project.id)
+        })
+    }
+
+    fun openLocal(project: SiteProject) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:" + project.port)))
+        } catch (_: Exception) {
+            message = "No se encontró un navegador."
+        }
+    }
+
+    fun directLink(project: SiteProject): String? {
+        DirectAccessSettingsStore.directUrl(project, externalHost)?.let { return it }
+        return addresses.firstOrNull { it.isGlobalIpv6 }?.url(project.port)
+    }
+
+    fun shareProject(project: SiteProject) {
+        val link = directLink(project)
+        if (link == null) {
+            message = "No hay una IP pública disponible. Revisa la pestaña Red. Para IPv4 debes configurar una IP pública y abrir el puerto en el router; si tu operador usa CGNAT no se podrá entrar directamente."
+            return
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, project.name)
+            putExtra(Intent.EXTRA_TEXT, link)
+        }
+        context.startActivity(Intent.createChooser(send, "Compartir dirección directa"))
+    }
+
+    fun removeProject(project: SiteProject) {
+        HostingRegistry.stop(project.id)
+        File(context.filesDir, "sites/" + project.id).deleteRecursively()
+        projects = projects.filterNot { it.id == project.id }
+        store.save(projects)
+        deleteTarget = null
+        refresh++
+    }
+
+    MaterialTheme(colorScheme = darkColorScheme(
+        primary = Purple, secondary = Cyan, background = Bg, surface = Panel,
+        onPrimary = Color.White, onBackground = Color.White, onSurface = Color.White
+    )) {
         Scaffold(
             containerColor = Bg,
             bottomBar = {
                 NavigationBar(containerColor = Color(0xFF111025), contentColor = Muted) {
-                    listOf(Screen.HOME, Screen.PROJECTS, Screen.SERVER, Screen.PUBLISH, Screen.SETTINGS).forEach { item ->
+                    listOf(Screen.HOME, Screen.PROJECTS, Screen.NETWORK, Screen.STATS, Screen.SETTINGS).forEach { item ->
                         val icon = when (item) {
                             Screen.HOME -> Icons.Default.Home
                             Screen.PROJECTS -> Icons.Default.Folder
-                            Screen.SERVER -> Icons.Default.Dns
-                            Screen.PUBLISH -> Icons.Default.CloudUpload
-                            else -> Icons.Default.Settings
+                            Screen.NETWORK -> Icons.Default.Wifi
+                            Screen.STATS -> Icons.Default.BarChart
+                            Screen.SETTINGS -> Icons.Default.Settings
                         }
                         NavigationBarItem(
                             selected = screen == item,
                             onClick = { screen = item },
-                            icon = { Icon(icon, contentDescription = item.label) },
-                            label = { Text(item.label, fontSize = 10.sp) },
+                            icon = { Icon(icon, item.label) },
+                            label = { Text(item.label, fontSize = 9.sp) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = Cyan, selectedTextColor = Color(0xFFE9D5FF),
                                 indicatorColor = PanelAlt, unselectedIconColor = Muted, unselectedTextColor = Muted
@@ -167,15 +202,14 @@ private fun PocketHostApp() {
                         )
                     }
                 }
-            },
-            snackbarHost = { SnackbarHost(remember { SnackbarHostState() }) }
+            }
         ) { padding ->
             Column(
                 Modifier.fillMaxSize().padding(padding)
                     .background(Brush.verticalGradient(listOf(Color(0xFF17102C), Bg, Bg)))
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 13.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -189,100 +223,51 @@ private fun PocketHostApp() {
 
                 when (screen) {
                     Screen.HOME -> HomeScreen(
-                        projects = projects, refresh = refresh, busy = busy,
-                        onImport = ::importZip, onProjects = { screen = Screen.PROJECTS },
-                        onServer = { screen = Screen.SERVER },
-                        onStart = { startProject(context, it); refresh++ },
-                        onStop = { stopProject(context, it); refresh++ },
-                        onDelete = { deleteTarget = it },
-                        onOpen = { openLocalSite(context, it) },
-                        onPublish = { publishProject(it) },
-                        onOpenPublic = { openPublicSite(context, it) },
-                        onSharePublic = { sharePublicSite(context, it) },
-                        publishingProjectId = publishingProjectId
+                        projects, addresses, profile, externalHost, busy,
+                        ::importZip, { screen = Screen.PROJECTS }, ::startProject, ::stopProject,
+                        { deleteTarget = it }, ::openLocal, ::shareProject, { screen = Screen.NETWORK }
                     )
                     Screen.PROJECTS -> ProjectsScreen(
-                        projects = projects, refresh = refresh, busy = busy,
-                        onImport = ::importZip,
-                        onStart = { startProject(context, it); refresh++ },
-                        onStop = { stopProject(context, it); refresh++ },
-                        onDelete = { deleteTarget = it },
-                        onOpen = { openLocalSite(context, it) },
-                        onPublish = { publishProject(it) },
-                        onOpenPublic = { openPublicSite(context, it) },
-                        onSharePublic = { sharePublicSite(context, it) },
-                        publishingProjectId = publishingProjectId
+                        projects, addresses, externalHost, busy, ::importZip,
+                        ::startProject, ::stopProject, { deleteTarget = it }, ::openLocal, ::shareProject
                     )
-                    Screen.SERVER -> ServerScreen(projects, refresh,
-                        onStart = { startProject(context, it); refresh++ },
-                        onStop = { stopProject(context, it); refresh++ },
-                        onOpen = { openLocalSite(context, it) })
-                    Screen.PUBLISH -> PublishScreen(
-                        projects = projects,
-                        hasCloudflareToken = hasCloudflareToken,
-                        publishingProjectId = publishingProjectId,
-                        onPublish = { publishProject(it) },
-                        onOpenPublic = { openPublicSite(context, it) },
-                        onSharePublic = { sharePublicSite(context, it) },
-                        onGoSettings = { screen = Screen.SETTINGS }
-                    )
+                    Screen.NETWORK -> NetworkScreen(addresses, externalHost, { screen = Screen.SETTINGS })
+                    Screen.STATS -> StatsScreen(projects, refresh)
                     Screen.SETTINGS -> SettingsScreen(
-                        tokenSaved = hasCloudflareToken,
-                        tokenValue = cloudflareTokenInput,
-                        onTokenChange = { cloudflareTokenInput = it },
-                        onSaveToken = {
+                        hostDraft, { hostDraft = it }, {
                             try {
-                                CloudflareTokenStore.save(context, cloudflareTokenInput)
-                                cloudflareTokenInput = ""
-                                hasCloudflareToken = true
-                                message = "Token guardado cifrado en este dispositivo."
+                                DirectAccessSettingsStore.saveHost(context, hostDraft)
+                                externalHost = DirectAccessSettingsStore.loadHost(context)
+                                hostDraft = externalHost
+                                message = "Configuración de dirección directa guardada."
                             } catch (e: Exception) {
-                                message = e.message ?: "No se pudo guardar el token."
+                                message = e.message ?: "Dirección no válida."
                             }
-                        },
-                        onRemoveToken = {
-                            CloudflareTokenStore.clear(context)
-                            hasCloudflareToken = false
-                            cloudflareTokenInput = ""
-                            message = "Token de Cloudflare eliminado del dispositivo."
-                        }
+                        }, profile
                     )
                 }
             }
         }
 
-        if (deleteTarget != null) {
+        deleteTarget?.let { project ->
             AlertDialog(
                 onDismissRequest = { deleteTarget = null },
                 title = { Text("Eliminar proyecto") },
-                text = { Text("Se eliminarán los archivos importados de ${deleteTarget?.name}. Esta acción no se puede deshacer.") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        val target = deleteTarget!!
-                        HostingRegistry.stop(target.id)
-                        File(context.filesDir, "sites/${target.id}").deleteRecursively()
-                        projects = projects.filterNot { it.id == target.id }
-                        store.save(projects)
-                        deleteTarget = null
-                        refresh++
-                    }) { Text("ELIMINAR", color = Danger) }
-                },
+                text = { Text("Se borrarán los archivos de " + project.name + ". Esta acción no se puede deshacer.") },
+                confirmButton = { TextButton(onClick = { removeProject(project) }) { Text("ELIMINAR", color = Danger) } },
                 dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("CANCELAR") } },
                 containerColor = Panel
             )
         }
+
         if (showNameDialog) {
             AlertDialog(
                 onDismissRequest = { showNameDialog = false },
                 title = { Text("Nombre de tu página") },
                 text = {
                     Column {
-                        Text(
-                            "Escribe el nombre del proyecto. Nexora generará automáticamente la dirección pública.",
-                            color = Muted,
-                            fontSize = 12.sp
-                        )
-                        Spacer(Modifier.height(10.dp))
+                        Text("Elige cómo se llamará el proyecto en PocketHost. La app asignará un puerto y un alias interno.", color = Muted, fontSize = 12.sp)
+                        Spacer(Modifier.height(9.dp))
                         OutlinedTextField(
                             value = projectNameInput,
                             onValueChange = { projectNameInput = it.take(60) },
@@ -292,13 +277,11 @@ private fun PocketHostApp() {
                             modifier = Modifier.fillMaxWidth()
                         )
                         if (projectNameInput.isNotBlank()) {
-                            val slug = ProjectAddress.slugify(projectNameInput).take(50)
                             Text(
-                                "https://nexora-$slug-xxxx.${ProjectAddress.ACCOUNT_SUBDOMAIN}.workers.dev",
-                                color = Cyan,
-                                fontSize = 10.sp
+                                ProjectAddress.internalAlias(ProjectAddress.slugify(projectNameInput)),
+                                color = Cyan, fontWeight = FontWeight.Bold, fontSize = 12.sp
                             )
-                            Text("El código final se genera automáticamente al importar.", color = Muted, fontSize = 9.sp)
+                            Text("Alias local; no es un dominio de Internet.", color = Muted, fontSize = 9.sp)
                         }
                     }
                 },
@@ -309,14 +292,13 @@ private fun PocketHostApp() {
                             showNameDialog = false
                             picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
                         }
-                    ) { Text("CONTINUAR") }
+                    ) { Text("SELECCIONAR ZIP") }
                 },
-                dismissButton = {
-                    TextButton(onClick = { showNameDialog = false }) { Text("CANCELAR") }
-                },
+                dismissButton = { TextButton(onClick = { showNameDialog = false }) { Text("CANCELAR") } },
                 containerColor = Panel
             )
         }
+
         message?.let { msg ->
             AlertDialog(
                 onDismissRequest = { message = null },
@@ -327,520 +309,397 @@ private fun PocketHostApp() {
     }
 }
 
-private fun startProject(context: android.content.Context, project: SiteProject) {
-    val intent = Intent(context, HostingService::class.java).apply {
-        action = HostingService.START
-        putExtra(HostingService.EXTRA_ID, project.id)
-        putExtra(HostingService.EXTRA_NAME, project.name)
-        putExtra(HostingService.EXTRA_PORT, project.port)
-    }
-    try {
-        context.startForegroundService(intent)
-    } catch (e: Exception) {
-        Toast.makeText(context, e.message ?: "No se pudo iniciar el servidor", Toast.LENGTH_LONG).show()
-    }
-}
-
-private fun stopProject(context: android.content.Context, project: SiteProject) {
-    context.startService(Intent(context, HostingService::class.java).apply {
-        action = HostingService.STOP
-        putExtra(HostingService.EXTRA_ID, project.id)
-    })
-}
-
-private fun openLocalSite(context: android.content.Context, project: SiteProject) {
-    try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:${project.port}")))
-    } catch (_: Exception) {
-        Toast.makeText(context, "No hay navegador disponible", Toast.LENGTH_SHORT).show()
-    }
-}
-private fun openPublicSite(context: android.content.Context, project: SiteProject) {
-    if (!project.published) {
-        Toast.makeText(context, "Primero publica el proyecto en Cloudflare.", Toast.LENGTH_LONG).show()
-        return
-    }
-    try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(project.publicUrl)))
-    } catch (_: Exception) {
-        Toast.makeText(context, "No hay navegador disponible", Toast.LENGTH_SHORT).show()
-    }
-}
-
-private fun sharePublicSite(context: android.content.Context, project: SiteProject) {
-    if (!project.published) {
-        Toast.makeText(context, "Primero publica el proyecto en Cloudflare.", Toast.LENGTH_LONG).show()
-        return
-    }
-    val send = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, project.name)
-        putExtra(Intent.EXTRA_TEXT, project.publicUrl)
-    }
-    context.startActivity(Intent.createChooser(send, "Compartir página web"))
-}
-
 @Composable
 private fun HomeScreen(
-    projects: List<SiteProject>, refresh: Int, busy: Boolean,
-    onImport: () -> Unit, onProjects: () -> Unit, onServer: () -> Unit,
-    onStart: (SiteProject) -> Unit, onStop: (SiteProject) -> Unit,
-    onDelete: (SiteProject) -> Unit, onOpen: (SiteProject) -> Unit,
-    onPublish: (SiteProject) -> Unit, onOpenPublic: (SiteProject) -> Unit,
-    onSharePublic: (SiteProject) -> Unit, publishingProjectId: String?
+    projects: List<SiteProject>,
+    addresses: List<NetworkAddress>,
+    profile: DeviceProfile,
+    externalHost: String,
+    busy: Boolean,
+    onImport: () -> Unit,
+    onProjects: () -> Unit,
+    onStart: (SiteProject) -> Unit,
+    onStop: (SiteProject) -> Unit,
+    onDelete: (SiteProject) -> Unit,
+    onOpen: (SiteProject) -> Unit,
+    onShare: (SiteProject) -> Unit,
+    onNetwork: () -> Unit
 ) {
-    val active = projects.count { HostingRegistry.isRunning(it.id) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 5.dp)) {
+    val online = projects.count { HostingRegistry.isRunning(it.id) }
+    val active = projects.sumOf { HostingStats.snapshot(it.id).activeConnections }
+    val requests = projects.sumOf { HostingStats.snapshot(it.id).totalRequests }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 17.dp, vertical = 5.dp)) {
         HeroCard()
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            MetricCard("PROYECTOS", projects.size.toString(), Icons.Default.Folder, Modifier.weight(1f))
-            MetricCard("EN LÍNEA", active.toString(), Icons.Default.Wifi, Modifier.weight(1f))
-            MetricCard("PUBLICADOS", projects.count { it.published }.toString(), Icons.Default.CloudDone, Modifier.weight(1f))
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Metric("PROYECTOS", projects.size.toString(), Icons.Default.Folder, Modifier.weight(1f))
+            Metric("EN LÍNEA", online.toString(), Icons.Default.Dns, Modifier.weight(1f))
+            Metric("CONECTADOS", active.toString(), Icons.Default.People, Modifier.weight(1f))
         }
-        Spacer(Modifier.height(15.dp))
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Metric("SOLICITUDES", requests.toString(), Icons.Default.BarChart, Modifier.weight(1f))
+            Metric("RAM LIBRE", profile.availableMemoryMb.toString() + " MB", Icons.Default.Memory, Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(13.dp))
         Surface(
-            onClick = onImport, enabled = !busy,
-            color = PanelAlt, shape = RoundedCornerShape(18.dp),
+            onClick = onImport, enabled = !busy, color = PanelAlt,
+            shape = RoundedCornerShape(18.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF8055AD)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(listOf(Purple, Cyan))), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.FolderZip, null, tint = Bg, modifier = Modifier.size(27.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(if (busy) "Importando ZIP..." else "Importar página web", fontWeight = FontWeight.Bold)
-                    Text("Ponle nombre y Nexora genera su dirección", color = Muted, fontSize = 10.sp)
-                }
-                Icon(Icons.Default.AddCircle, null, tint = Cyan, modifier = Modifier.size(27.dp))
-            }
-        }
-        SectionHeader("MIS PROYECTOS", "VER TODOS", onProjects)
-        if (projects.isEmpty()) EmptyProjects()
-        else projects.take(2).forEach { project ->
-            ProjectCard(
-                project, HostingRegistry.isRunning(project.id), HostingRegistry.error(project.id),
-                onStart = { onStart(project) }, onStop = { onStop(project) },
-                onDelete = { onDelete(project) }, onOpen = { onOpen(project) },
-                onPublish = { onPublish(project) }, onOpenPublic = { onOpenPublic(project) },
-                onSharePublic = { onSharePublic(project) },
-                publishing = publishingProjectId == project.id
-            )
-        }
-        Surface(color = Color(0xFF14243A), shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth().padding(top = 7.dp, bottom = 20.dp)) {
             Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.CloudQueue, null, tint = Cyan, modifier = Modifier.size(26.dp))
-                Spacer(Modifier.width(11.dp))
-                Column {
-                    Text("Direcciones públicas Nexora", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Text("Copia estática servida desde Cloudflare · HTTPS", color = Muted, fontSize = 11.sp)
+                Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(listOf(Purple, Cyan))), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.FolderZip, null, tint = Bg, modifier = Modifier.size(26.dp))
                 }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(if (busy) "IMPORTANDO ZIP..." else "IMPORTAR PÁGINA WEB", fontWeight = FontWeight.Bold)
+                    Text("Nombre del proyecto · ZIP · alojamiento local", color = Muted, fontSize = 9.sp)
+                }
+                Icon(Icons.Default.AddCircle, null, tint = Cyan, modifier = Modifier.size(25.dp))
             }
         }
+        Section("MIS PROYECTOS", "VER TODOS", onProjects)
+        if (projects.isEmpty()) EmptyProjects()
+        projects.take(2).forEach { p ->
+            ProjectCard(p, addresses, externalHost, HostingRegistry.isRunning(p.id), HostingRegistry.error(p.id),
+                { onStart(p) }, { onStop(p) }, { onDelete(p) }, { onOpen(p) }, { onShare(p) })
+        }
+        NetworkSummary(addresses, externalHost, onNetwork)
+        DeviceSummary(profile)
+        Spacer(Modifier.height(15.dp))
     }
 }
 
 @Composable
 private fun HeroCard() {
     Row(
-        Modifier.fillMaxWidth().shadow(10.dp, RoundedCornerShape(25.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF351A52), Color(0xFF1C2042), Color(0xFF10364A))), RoundedCornerShape(25.dp))
-            .padding(start = 18.dp, top = 20.dp, bottom = 18.dp, end = 9.dp),
+        Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(23.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF351A52), Color(0xFF1C2042), Color(0xFF10364A))), RoundedCornerShape(23.dp))
+            .padding(start = 17.dp, top = 17.dp, bottom = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text("TU SERVIDOR, EN TU BOLSILLO", color = Color(0xFFE9D5FF), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Text("Nexora\nPocketHost", color = Color.White, fontSize = 28.sp, lineHeight = 31.sp, fontWeight = FontWeight.ExtraBold)
-            Text("Tu teléfono. Tu servidor web.", color = Color(0xFFD0CBE4), fontSize = 11.sp)
-            Spacer(Modifier.height(9.dp))
-            Surface(color = Color(0x664B2C69), shape = CircleShape) {
-                Text("PURPLE NEBULA", color = Color(0xFFE9D5FF), fontSize = 8.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp), fontWeight = FontWeight.Bold)
-            }
+            Text("TU TELÉFONO ES EL SERVIDOR", color = Color(0xFFE9D5FF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            Text("Nexora\\nPocketHost", color = Color.White, fontSize = 26.sp, lineHeight = 29.sp, fontWeight = FontWeight.ExtraBold)
+            Text("Directo · Sin nube · Sin túneles", color = Color(0xFFD0CBE4), fontSize = 10.sp)
         }
-        NexoMascot(Modifier.width(112.dp).height(126.dp))
+        Nexo(Modifier.width(105.dp).height(116.dp))
     }
 }
 
 @Composable
-private fun NexoMascot(modifier: Modifier = Modifier) {
+private fun Nexo(modifier: Modifier = Modifier) {
     Box(modifier, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(105.dp).clip(CircleShape).background(Brush.radialGradient(listOf(Color(0x6655DDF7), Color.Transparent))))
+        Box(Modifier.size(98.dp).clip(CircleShape).background(Brush.radialGradient(listOf(Color(0x6655DDF7), Color.Transparent))))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(10.dp).height(37.dp).clip(RoundedCornerShape(8.dp)).background(Cyan))
+            Box(Modifier.width(9.dp).height(34.dp).clip(RoundedCornerShape(8.dp)).background(Cyan))
             Spacer(Modifier.width(3.dp))
             Box(
-                Modifier.width(83.dp).height(104.dp).shadow(12.dp, RoundedCornerShape(29.dp))
-                    .background(Brush.linearGradient(listOf(Color.White, Color(0xFFB9C4E8), Color(0xFF777CA8))), RoundedCornerShape(29.dp))
+                Modifier.width(80.dp).height(98.dp).shadow(9.dp, RoundedCornerShape(26.dp))
+                    .background(Brush.linearGradient(listOf(Color.White, Color(0xFFB9C4E8), Color(0xFF777CA8))), RoundedCornerShape(26.dp))
                     .padding(9.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Box(Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).background(Brush.linearGradient(listOf(Color(0xFF070B20), Color(0xFF1B2147))))) {
+                Box(Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xFF070B20), Color(0xFF1B2147))))) {
                     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(width = 10.dp, height = 16.dp).clip(CircleShape).background(Cyan).shadow(5.dp, CircleShape))
+                        Box(Modifier.size(10.dp, 15.dp).clip(CircleShape).background(Cyan))
                         Spacer(Modifier.width(14.dp))
-                        Box(Modifier.size(width = 10.dp, height = 16.dp).clip(CircleShape).background(Cyan).shadow(5.dp, CircleShape))
+                        Box(Modifier.size(10.dp, 15.dp).clip(CircleShape).background(Cyan))
                     }
-                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 13.dp).width(18.dp).height(4.dp).clip(CircleShape).background(Purple))
+                    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 11.dp).width(18.dp).height(4.dp).clip(CircleShape).background(Purple))
                 }
             }
             Spacer(Modifier.width(3.dp))
-            Box(Modifier.width(10.dp).height(37.dp).clip(RoundedCornerShape(8.dp)).background(Brush.verticalGradient(listOf(Cyan, Purple))))
+            Box(Modifier.width(9.dp).height(34.dp).clip(RoundedCornerShape(8.dp)).background(Brush.verticalGradient(listOf(Cyan, Purple))))
         }
     }
 }
 
 @Composable
-private fun MetricCard(label: String, value: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier) {
-    Surface(color = Panel, shape = RoundedCornerShape(17.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)), modifier = modifier) {
-        Column(Modifier.padding(12.dp)) {
-            Icon(icon, null, tint = Cyan, modifier = Modifier.size(19.dp))
-            Spacer(Modifier.height(8.dp))
-            Text(value, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
-            Text(label, color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+private fun Metric(label: String, value: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier) {
+    Surface(color = Panel, shape = RoundedCornerShape(15.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)), modifier = modifier) {
+        Column(Modifier.padding(10.dp)) {
+            Icon(icon, null, tint = Cyan, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.height(5.dp))
+            Text(value, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
 
 @Composable
-private fun SectionHeader(title: String, action: String? = null, onAction: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(top = 21.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, color = Color(0xFFE6E0F7), fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+private fun Section(title: String, action: String? = null, onAction: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = Color(0xFFE6E0F7), fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.weight(1f))
         if (action != null && onAction != null) Text(action, color = Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable(onClick = onAction))
     }
 }
 
 @Composable
-private fun ProjectsScreen(
-    projects: List<SiteProject>, refresh: Int, busy: Boolean, onImport: () -> Unit,
-    onStart: (SiteProject) -> Unit, onStop: (SiteProject) -> Unit,
-    onDelete: (SiteProject) -> Unit, onOpen: (SiteProject) -> Unit,
-    onPublish: (SiteProject) -> Unit, onOpenPublic: (SiteProject) -> Unit,
-    onSharePublic: (SiteProject) -> Unit, publishingProjectId: String?
-) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
-        SectionHeader("TODOS MIS PROYECTOS")
-        Button(onClick = onImport, enabled = !busy, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple), shape = RoundedCornerShape(14.dp)) {
-            Icon(Icons.Default.Add, null); Spacer(Modifier.width(7.dp)); Text(if (busy) "IMPORTANDO..." else "IMPORTAR ARCHIVO ZIP")
-        }
-        Spacer(Modifier.height(12.dp))
-        if (projects.isEmpty()) EmptyProjects()
-        else LazyColumn(verticalArrangement = Arrangement.spacedBy(11.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
-            items(projects, key = { it.id }) { project ->
-                ProjectCard(
-                    project, HostingRegistry.isRunning(project.id), HostingRegistry.error(project.id),
-                    onStart = { onStart(project) }, onStop = { onStop(project) },
-                    onDelete = { onDelete(project) }, onOpen = { onOpen(project) },
-                    onPublish = { onPublish(project) }, onOpenPublic = { onOpenPublic(project) },
-                    onSharePublic = { onSharePublic(project) },
-                    publishing = publishingProjectId == project.id
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun ProjectCard(
-    project: SiteProject, running: Boolean, error: String?,
-    onStart: () -> Unit, onStop: () -> Unit, onDelete: (() -> Unit)?,
-    onOpen: () -> Unit, onPublish: (() -> Unit)? = null,
-    onOpenPublic: (() -> Unit)? = null, onSharePublic: (() -> Unit)? = null,
-    publishing: Boolean = false
+    project: SiteProject,
+    addresses: List<NetworkAddress>,
+    externalHost: String,
+    running: Boolean,
+    error: String?,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onDelete: () -> Unit,
+    onOpen: () -> Unit,
+    onShare: () -> Unit
 ) {
-    Surface(color = Panel, shape = RoundedCornerShape(19.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)), modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+    val lan = addresses.firstOrNull { !it.isGlobalIpv6 }
+    val direct = DirectAccessSettingsStore.directUrl(project, externalHost)
+        ?: addresses.firstOrNull { it.isGlobalIpv6 }?.url(project.port)
+    Surface(color = Panel, shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)), modifier = Modifier.fillMaxWidth().padding(bottom = 9.dp)) {
+        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(listOf(Color(0xFF1A426A), Color(0xFF57317C)))), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Language, null, tint = Cyan, modifier = Modifier.size(26.dp))
-                }
-                Spacer(Modifier.width(11.dp))
+                Icon(Icons.Default.Language, null, tint = Cyan, modifier = Modifier.size(27.dp))
+                Spacer(Modifier.width(9.dp))
                 Column(Modifier.weight(1f)) {
                     Text(project.name, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Puerto local ${project.port} · ${project.slug}", color = Muted, fontSize = 10.sp)
+                    Text(ProjectAddress.internalAlias(project.slug) + " · Puerto " + project.port, color = Muted, fontSize = 9.sp)
                 }
                 Surface(color = if (running) Color(0xFF123B35) else Color(0xFF382447), shape = CircleShape) {
-                    Text(if (running) "LOCAL EN LÍNEA" else "LOCAL DETENIDO", color = if (running) Green else Color(0xFFE9B9FF), fontSize = 7.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
+                    Text(if (running) "EN LÍNEA" else "DETENIDO", color = if (running) Green else Color(0xFFE9B9FF), fontSize = 8.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
                 }
             }
-            Text("Local: http://127.0.0.1:${project.port}", color = Muted, fontSize = 10.sp)
-            Text(project.publicUrl, color = if (project.published) Cyan else Muted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(
-                if (project.published) "PUBLICADO EN CLOUDFLARE" else "DIRECCIÓN ASIGNADA · PENDIENTE DE PUBLICAR",
-                color = if (project.published) Green else Color(0xFFE9B9FF),
-                fontSize = 8.sp,
-                fontWeight = FontWeight.Bold
-            )
-            if (error != null) Text(error, color = Danger, fontSize = 11.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = if (running) onStop else onStart, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = if (running) Color(0xFF4A315F) else Purple), shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 9.dp)) {
+            SmallUrl("Este teléfono", "http://127.0.0.1:" + project.port, Purple)
+            if (lan != null) SmallUrl("Otros equipos en la misma red", lan.url(project.port), Cyan)
+            if (direct != null) SmallUrl("Acceso directo externo · sin verificar", direct, Green)
+            else Text("Internet mundial: no hay IP pública directa configurada.", color = Muted, fontSize = 9.sp)
+            if (error != null) Text(error, color = Danger, fontSize = 10.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = if (running) onStop else onStart, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = if (running) Color(0xFF4A315F) else Purple), shape = RoundedCornerShape(11.dp), contentPadding = PaddingValues(horizontal = 7.dp)) {
                     Icon(if (running) Icons.Default.Stop else Icons.Default.PlayArrow, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (running) "DETENER" else "INICIAR", fontSize = 11.sp)
+                    Spacer(Modifier.width(3.dp))
+                    Text(if (running) "DETENER" else "INICIAR", fontSize = 10.sp)
                 }
-                OutlinedButton(onClick = onOpen, shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 9.dp)) {
-                    Icon(Icons.Default.OpenInBrowser, null)
-                }
-                if (onDelete != null) IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.DeleteOutline, "Eliminar", tint = Danger)
-                }
-            }
-            if (onPublish != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(
-                        onClick = onPublish,
-                        enabled = !publishing,
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(containerColor = if (project.published) Color(0xFF4A315F) else Cyan, contentColor = Bg),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(if (publishing) Icons.Default.HourglassTop else Icons.Default.CloudUpload, null)
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            when {
-                                publishing -> "PUBLICANDO..."
-                                project.published -> "ACTUALIZAR WEB"
-                                else -> "PUBLICAR EN INTERNET"
-                            },
-                            fontSize = 10.sp
-                        )
-                    }
-                    if (project.published && onOpenPublic != null) {
-                        OutlinedButton(onClick = onOpenPublic, shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                            Icon(Icons.Default.Language, null, tint = Cyan)
-                        }
-                    }
-                    if (project.published && onSharePublic != null) {
-                        OutlinedButton(onClick = onSharePublic, shape = RoundedCornerShape(12.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                            Icon(Icons.Default.Share, null, tint = Cyan)
-                        }
-                    }
-                }
+                OutlinedButton(onClick = onOpen, shape = RoundedCornerShape(11.dp), contentPadding = PaddingValues(horizontal = 9.dp)) { Icon(Icons.Default.OpenInBrowser, null) }
+                if (direct != null) OutlinedButton(onClick = onShare, shape = RoundedCornerShape(11.dp), contentPadding = PaddingValues(horizontal = 9.dp)) { Icon(Icons.Default.Share, null, tint = Cyan) }
+                IconButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, "Eliminar", tint = Danger) }
             }
         }
     }
 }
 
 @Composable
-private fun ServerScreen(projects: List<SiteProject>, refresh: Int, onStart: (SiteProject) -> Unit, onStop: (SiteProject) -> Unit, onOpen: (SiteProject) -> Unit) {
-    val active = projects.filter { HostingRegistry.isRunning(it.id) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
-        HeroCard()
-        SectionHeader("CENTRO DE SERVIDOR")
-        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                Text(if (active.isEmpty()) "SERVIDOR DETENIDO" else "${active.size} SERVIDOR(ES) EN LÍNEA", color = if (active.isEmpty()) Color(0xFFE9B9FF) else Green, fontWeight = FontWeight.Bold)
-                Text("Los servidores funcionan localmente en este teléfono.", color = Muted, fontSize = 12.sp)
-                Spacer(Modifier.height(10.dp))
-                Text("Dirección local: http://127.0.0.1", color = Cyan, fontSize = 12.sp)
-            }
-        }
-        SectionHeader("PROYECTOS ALOJADOS")
-        if (projects.isEmpty()) EmptyProjects() else projects.forEach { p ->
-            ProjectCard(p, HostingRegistry.isRunning(p.id), HostingRegistry.error(p.id),
-                onStart = { onStart(p) }, onStop = { onStop(p) }, onDelete = null, onOpen = { onOpen(p) })
-        }
+private fun SmallUrl(label: String, url: String, color: Color) {
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(label, color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+        Text(url, color = color, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-private fun PublishScreen(
+private fun ProjectsScreen(
     projects: List<SiteProject>,
-    hasCloudflareToken: Boolean,
-    publishingProjectId: String?,
-    onPublish: (SiteProject) -> Unit,
-    onOpenPublic: (SiteProject) -> Unit,
-    onSharePublic: (SiteProject) -> Unit,
-    onGoSettings: () -> Unit
+    addresses: List<NetworkAddress>,
+    externalHost: String,
+    busy: Boolean,
+    onImport: () -> Unit,
+    onStart: (SiteProject) -> Unit,
+    onStop: (SiteProject) -> Unit,
+    onDelete: (SiteProject) -> Unit,
+    onOpen: (SiteProject) -> Unit,
+    onShare: (SiteProject) -> Unit
 ) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Section("TODOS MIS PROYECTOS")
+        Button(onClick = onImport, enabled = !busy, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+            Icon(Icons.Default.Add, null)
+            Spacer(Modifier.width(6.dp))
+            Text(if (busy) "IMPORTANDO..." else "IMPORTAR ARCHIVO ZIP")
+        }
+        Spacer(Modifier.height(9.dp))
+        if (projects.isEmpty()) EmptyProjects()
+        else LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
+            items(projects, key = { it.id }) { project ->
+                ProjectCard(
+                    project, addresses, externalHost, HostingRegistry.isRunning(project.id), HostingRegistry.error(project.id),
+                    { onStart(project) }, { onStop(project) }, { onDelete(project) }, { onOpen(project) }, { onShare(project) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworkScreen(addresses: List<NetworkAddress>, externalHost: String, onSettings: () -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(17.dp)) {
         HeroCard()
-        SectionHeader("PUBLICACIÓN EN INTERNET")
-        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(17.dp)) {
-                Icon(Icons.Default.CloudDone, null, tint = Cyan, modifier = Modifier.size(32.dp))
-                Spacer(Modifier.height(10.dp))
-                Text("Direcciones públicas Nexora", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Text(
-                    "Cada proyecto se publica como un sitio estático independiente en la red global de Cloudflare. El servidor local del teléfono sigue disponible por separado.",
-                    color = Muted, fontSize = 12.sp
-                )
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    if (hasCloudflareToken) "CLOUDFlare CONECTADO · TOKEN GUARDADO" else "FALTA CONFIGURAR EL TOKEN DE CLOUDFLARE",
-                    color = if (hasCloudflareToken) Green else Color(0xFFE9B9FF),
-                    fontSize = 9.sp, fontWeight = FontWeight.Bold
-                )
-                if (!hasCloudflareToken) {
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = onGoSettings, colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
-                        Text("CONFIGURAR EN AJUSTES")
-                    }
+        Section("DIRECCIONES DEL TELÉFONO")
+        if (addresses.isEmpty()) InfoCard("Sin direcciones de red", "Conecta el teléfono a Wi-Fi o datos móviles y vuelve a esta pantalla.")
+        addresses.forEach { address ->
+            Surface(color = Panel, shape = RoundedCornerShape(13.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 7.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(address.label, color = Muted, fontSize = 9.sp)
+                    Text(address.address, color = if (address.isGlobalIpv6) Green else Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
-        SectionHeader("TUS PÁGINAS")
-        if (projects.isEmpty()) {
-            EmptyProjects()
-        } else {
-            projects.forEach { project ->
-                Surface(
-                    color = Panel,
-                    shape = RoundedCornerShape(17.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Language, null, tint = Cyan)
-                            Spacer(Modifier.width(9.dp))
-                            Text(project.name, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                            Text(if (project.published) "PUBLICADO" else "PENDIENTE", color = if (project.published) Green else Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Text(project.publicUrl, color = Cyan, fontSize = 10.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { onPublish(project) },
-                                enabled = publishingProjectId != project.id && hasCloudflareToken,
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = if (project.published) Color(0xFF4A315F) else Purple),
-                                shape = RoundedCornerShape(11.dp)
-                            ) {
-                                Text(
-                                    when {
-                                        publishingProjectId == project.id -> "PUBLICANDO..."
-                                        project.published -> "ACTUALIZAR"
-                                        else -> "PUBLICAR"
-                                    },
-                                    fontSize = 11.sp
-                                )
-                            }
-                            if (project.published) {
-                                OutlinedButton(onClick = { onOpenPublic(project) }, shape = RoundedCornerShape(11.dp)) {
-                                    Icon(Icons.Default.OpenInBrowser, null, tint = Cyan)
-                                }
-                                OutlinedButton(onClick = { onSharePublic(project) }, shape = RoundedCornerShape(11.dp)) {
-                                    Icon(Icons.Default.Share, null, tint = Cyan)
-                                }
+        Section("ACCESO DESDE OTROS PAÍSES")
+        InfoCard("Dirección externa", if (externalHost.isBlank()) "No configurada. Introduce tu IPv4 pública en Ajustes o usa una IPv6 global detectada arriba." else externalHost)
+        InfoCard("Lo que debe permitir la red", "Router Wi-Fi: reenvío del puerto del proyecto a la IP local del teléfono. Red móvil: el operador debe permitir conexiones entrantes y no utilizar CGNAT. IPv6: también debe permitir el puerto en su firewall.")
+        InfoCard("Comprobación obligatoria", "Inicia un proyecto y prueba desde otro teléfono usando datos móviles. La etiqueta EN LÍNEA solo confirma que el servidor está funcionando en el dispositivo; no prueba que Internet pueda alcanzarlo.")
+        Button(onClick = onSettings, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+            Icon(Icons.Default.Settings, null)
+            Spacer(Modifier.width(6.dp))
+            Text("CONFIGURAR DIRECCIÓN EXTERNA")
+        }
+        Spacer(Modifier.height(9.dp))
+        Text("Sin nube, proxy, túnel ni hosting de terceros. La conexión es directa cuando el operador/router lo permite.", color = Muted, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun StatsScreen(projects: List<SiteProject>, refresh: Int) {
+    val snapshots = projects.map { it to HostingStats.snapshot(it.id) }
+    val totalActive = snapshots.sumOf { it.second.activeConnections }
+    val totalRequests = snapshots.sumOf { it.second.totalRequests }
+    val totalClients = snapshots.sumOf { it.second.uniqueClients }
+    val totalBytes = snapshots.sumOf { it.second.bytesServed }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(17.dp)) {
+        HeroCard()
+        Section("ESTADÍSTICAS EN VIVO")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Metric("CONECTADOS", totalActive.toString(), Icons.Default.People, Modifier.weight(1f))
+            Metric("SOLICITUDES", totalRequests.toString(), Icons.Default.BarChart, Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(7.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Metric("IP ÚNICAS*", totalClients.toString(), Icons.Default.Public, Modifier.weight(1f))
+            Metric("TRANSFERENCIA", formatBytes(totalBytes), Icons.Default.DataUsage, Modifier.weight(1f))
+        }
+        Text("* IP distintas durante esta sesión; no representa necesariamente personas únicas.", color = Muted, fontSize = 9.sp)
+        Section("POR PROYECTO")
+        if (snapshots.isEmpty()) EmptyProjects()
+        snapshots.forEach { (project, stats) ->
+            Surface(color = Panel, shape = RoundedCornerShape(15.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(project.name, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(stats.activeConnections.toString() + " conexiones activas · " + stats.totalRequests + " solicitudes", color = Cyan, fontSize = 10.sp)
+                    Text(stats.uniqueClients.toString() + " IP distintas · " + formatBytes(stats.bytesServed) + " transferidos", color = Muted, fontSize = 10.sp)
+                    Text(String.format(java.util.Locale.US, "%.2f", stats.requestsPerSecond) + " solicitudes/seg · 404: " + stats.notFoundResponses + " · rechazadas por carga: " + stats.overloadResponses, color = Muted, fontSize = 9.sp)
+                    if (stats.topPaths.isNotEmpty()) {
+                        Text("PÁGINAS MÁS SOLICITADAS", color = Color(0xFFD8B4FE), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        stats.topPaths.forEach { item ->
+                            Row(Modifier.fillMaxWidth()) {
+                                Text(item.first, color = Muted, fontSize = 9.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(item.second.toString(), color = Cyan, fontSize = 9.sp)
                             }
                         }
                     }
+                    Text("Activo: " + (stats.uptimeSeconds / 60) + " min", color = Muted, fontSize = 8.sp)
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Nota: la versión pública es una copia estática desplegada en Cloudflare. No requiere que el teléfono permanezca encendido. Los cambios del ZIP se publican al pulsar ACTUALIZAR.",
-            color = Muted, fontSize = 11.sp
-        )
+        Text("Los contadores se guardan en memoria mientras el servidor está ejecutándose; se reinician al detenerlo o reiniciar la app.", color = Muted, fontSize = 9.sp)
     }
 }
 
 @Composable
 private fun SettingsScreen(
-    tokenSaved: Boolean,
-    tokenValue: String,
-    onTokenChange: (String) -> Unit,
-    onSaveToken: () -> Unit,
-    onRemoveToken: () -> Unit
+    hostDraft: String,
+    onHostChange: (String) -> Unit,
+    onSave: () -> Unit,
+    profile: DeviceProfile
 ) {
-    val context = LocalContext.current
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
-        SectionHeader("AJUSTES")
-        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                SettingRow("Apariencia", "Purple Nebula · Oscuro", Icons.Default.DarkMode)
-                HorizontalDivider(color = Color(0xFF302A50))
-                SettingRow("Mascota", "Nexo · Asistente visual", Icons.Default.SmartToy)
-                HorizontalDivider(color = Color(0xFF302A50))
-                SettingRow("Seguridad", "Permisos y protección local", Icons.Default.Security)
-                HorizontalDivider(color = Color(0xFF302A50))
-                SettingRow("Versión", "0.3.0 · Publicación Cloudflare", Icons.Default.Info)
-            }
-        }
-        SectionHeader("CLOUDFLARE · PUBLICACIÓN")
-        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.CloudDone, null, tint = Cyan)
-                    Spacer(Modifier.width(9.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Cuenta de publicación", fontWeight = FontWeight.Bold)
-                        Text(
-                            if (tokenSaved) "Token cifrado guardado en Android" else "Todavía no hay token configurado",
-                            color = if (tokenSaved) Green else Muted,
-                            fontSize = 10.sp
-                        )
-                    }
-                }
-                Text(
-                    "Crea un API Token en Cloudflare con permiso de cuenta Workers Scripts: Edit. Limítalo a tu cuenta. No uses la Global API Key.",
-                    color = Muted, fontSize = 11.sp
-                )
-                OutlinedButton(
-                    onClick = {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://dash.cloudflare.com/profile/api-tokens")))
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.OpenInBrowser, null)
-                    Spacer(Modifier.width(7.dp))
-                    Text("ABRIR API TOKENS DE CLOUDFLARE")
-                }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(17.dp)) {
+        Section("IP PÚBLICA / HOST EXTERNO")
+        Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("Dirección externa (opcional)", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("Introduce una IPv4 pública sin protocolo ni puerto. También puedes dejarlo vacío. La app no consulta servicios externos para descubrir tu IP.", color = Muted, fontSize = 10.sp)
                 OutlinedTextField(
-                    value = tokenValue,
-                    onValueChange = onTokenChange,
+                    value = hostDraft,
+                    onValueChange = onHostChange,
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("API Token de Cloudflare") },
-                    placeholder = { Text("Pega aquí el token") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    label = { Text("Ej. 203.0.113.10") },
+                    placeholder = { Text("IP pública") }
                 )
-                Button(
-                    onClick = onSaveToken,
-                    enabled = tokenValue.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Purple)
-                ) {
-                    Icon(Icons.Default.Lock, null)
-                    Spacer(Modifier.width(7.dp))
-                    Text("GUARDAR TOKEN CIFRADO")
-                }
-                if (tokenSaved) {
-                    TextButton(onClick = onRemoveToken) {
-                        Text("ELIMINAR TOKEN GUARDADO", color = Danger)
-                    }
+                Button(onClick = onSave, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+                    Icon(Icons.Default.Save, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("GUARDAR DIRECCIÓN")
                 }
             }
         }
-        Spacer(Modifier.height(18.dp))
-        Text("NEXORA DIGITAL", color = Color(0xFFD8B4FE), fontWeight = FontWeight.Bold, letterSpacing = 2.sp, fontSize = 10.sp)
-        Text("Tu teléfono. Tu servidor web.", color = Muted, fontSize = 11.sp)
+        Section("CAPACIDAD DEL DISPOSITIVO")
+        Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                InfoValue("Perfil", if (profile.lowRamDevice) "RAM reducida" else "Estándar")
+                InfoValue("RAM total", profile.totalMemoryMb.toString() + " MB")
+                InfoValue("RAM disponible", profile.availableMemoryMb.toString() + " MB")
+                InfoValue("CPU lógica", profile.processors.toString())
+                InfoValue("Conexiones de trabajo por sitio", profile.recommendedConnections.toString())
+                InfoValue("Batería", profile.batteryPercent?.let { it.toString() + "%" } ?: "No disponible")
+            }
+        }
+        Section("SEGURIDAD Y LIMITACIONES")
+        InfoCard("Solo sitios estáticos", "HTML, CSS, JavaScript, imágenes, fuentes y documentos. No se ejecuta PHP, Node.js ni bases de datos.")
+        InfoCard("HTTP sin cifrado", "No publiques contraseñas, formularios privados ni información sensible. HTTPS público confiable requiere dominio y certificado; esta versión no depende de un tercero para servir los archivos.")
+        InfoCard("El teléfono debe permanecer encendido", "El servidor utiliza CPU, RAM, batería y datos. Android puede detener servicios por ahorro de energía. El modo ligero limita las conexiones para proteger equipos antiguos.")
+        InfoCard("Acceso mundial no garantizado", "CGNAT, firewall del operador, router y reglas de IPv6 pueden bloquear las conexiones entrantes aunque el servidor muestre EN LÍNEA.")
     }
 }
 
 @Composable
-private fun SettingRow(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = Cyan, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(12.dp))
-        Column {
-            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-            Text(subtitle, color = Muted, fontSize = 10.sp)
+private fun NetworkSummary(addresses: List<NetworkAddress>, externalHost: String, onClick: () -> Unit) {
+    Surface(color = Color(0xFF14243A), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp).clickable(onClick = onClick)) {
+        Column(Modifier.padding(13.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Wifi, null, tint = Cyan)
+                Spacer(Modifier.width(8.dp))
+                Text("RED DEL TELÉFONO", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("VER →", color = Cyan, fontSize = 9.sp)
+            }
+            Text(addresses.firstOrNull()?.address ?: "No se detectó dirección de red", color = Muted, fontSize = 10.sp)
+            Text(if (externalHost.isBlank()) "Internet: requiere IP pública accesible" else "Host externo: " + externalHost, color = Color(0xFFE9D5FF), fontSize = 9.sp)
         }
+    }
+}
+
+@Composable
+private fun DeviceSummary(profile: DeviceProfile) {
+    Surface(color = Panel, shape = RoundedCornerShape(15.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Column(Modifier.padding(12.dp)) {
+            Text("RENDIMIENTO ADAPTABLE", color = Color(0xFFD8B4FE), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            Text((if (profile.lowRamDevice) "Modo ligero" else "Modo estándar") + " · " + profile.recommendedConnections + " conexiones máximas por sitio", color = Muted, fontSize = 10.sp)
+        }
+    }
+}
+
+@Composable
+private fun InfoCard(title: String, body: String) {
+    Surface(color = Panel, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        Column(Modifier.padding(12.dp)) {
+            Text(title, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(3.dp))
+            Text(body, color = Muted, fontSize = 10.sp)
+        }
+    }
+}
+
+@Composable
+private fun InfoValue(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Muted, fontSize = 10.sp, modifier = Modifier.weight(1f))
+        Text(value, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
 private fun EmptyProjects() {
-    Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Default.FolderOff, null, tint = Purple, modifier = Modifier.size(36.dp))
-            Spacer(Modifier.height(9.dp))
+    Surface(color = Panel, shape = RoundedCornerShape(17.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Default.FolderOff, null, tint = Purple, modifier = Modifier.size(34.dp))
+            Spacer(Modifier.height(8.dp))
             Text("Todavía no tienes páginas", color = Color.White, fontWeight = FontWeight.SemiBold)
-            Text("Importa un ZIP que contenga index.html en la raíz.", color = Muted, fontSize = 11.sp)
+            Text("Importa un ZIP con index.html en la raíz.", color = Muted, fontSize = 10.sp)
         }
     }
 }
