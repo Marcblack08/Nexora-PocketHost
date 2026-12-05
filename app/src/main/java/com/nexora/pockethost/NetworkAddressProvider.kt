@@ -27,13 +27,13 @@ object NetworkAddressProvider {
                             is Inet4Address -> {
                                 val bytes = ip.address.map { it.toInt() and 0xff }
                                 val carrierNat = bytes[0] == 100 && bytes[1] in 64..127
-                                val private = ip.isSiteLocalAddress || carrierNat
+                                val isPrivate = ip.isSiteLocalAddress || carrierNat
                                 val label = when {
                                     carrierNat -> "IPv4 · Rango compartido / CGNAT probable"
-                                    private -> "IPv4 · Red privada local"
+                                    isPrivate -> "IPv4 · Red privada local"
                                     else -> "IPv4 · Pública asignada a la interfaz"
                                 }
-                                NetworkAddress(ip.hostAddress ?: return@mapNotNull null, label, !private)
+                                NetworkAddress(ip.hostAddress ?: return@mapNotNull null, label, !isPrivate)
                             }
                             is Inet6Address -> {
                                 val host = ip.hostAddress?.substringBefore('%') ?: return@mapNotNull null
