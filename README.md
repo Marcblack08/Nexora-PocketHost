@@ -10,7 +10,7 @@
 - Límites de importación: ZIP 100 MB, contenido extraído 250 MB y 5.000 entradas.
 - Servidor HTTP en el teléfono, puerto por proyecto entre 8081 y 8180.
 - Escucha en las interfaces de red del dispositivo para acceso desde la LAN y, cuando la red lo permite, acceso entrante directo.
-- Perfil adaptativo de conexiones para teléfonos con RAM reducida.
+- Perfil adaptativo de conexiones y límite de sitios simultáneos para teléfonos con RAM reducida.
 - Estadísticas en memoria: conexiones HTTP activas, solicitudes, IP distintas observadas, bytes servidos, rutas más solicitadas, respuestas 404 y rechazos por saturación.
 - Compatibilidad desde Android 8.0 (API 26).
 - Interfaz Purple Nebula con mascota Nexo.
@@ -54,6 +54,7 @@ Las estadísticas se mantienen en memoria y se reinician al detener o reiniciar 
 
 - La aplicación funciona desde Android 8.0 (API 26).
 - El servidor limita los hilos por sitio: 2 en dispositivos de RAM reducida y hasta 4 en dispositivos estándar.
+- Limita los sitios simultáneos: 1 en equipos de RAM reducida y hasta 3 en equipos estándar.
 - La cola de solicitudes es acotada para evitar consumo ilimitado de memoria.
 - La aplicación no necesita GPU para servir archivos.
 - Android o el fabricante pueden detener procesos por batería, temperatura o memoria. Para disponibilidad continua se recomienda alimentación estable y excluir PocketHost de restricciones agresivas de batería cuando Android lo permita.
