@@ -46,7 +46,7 @@ object NetworkPortMapper {
         val localInt = dhcp.ipAddress
         if (gatewayInt == 0 || localInt == 0) return failure("No se detectó la puerta de enlace Wi-Fi.")
         val gateway = intToAddress(gatewayInt)
-        val local = intToAddress(localInt)
+        val local = intToAddress(localInt).hostAddress ?: return failure("No se detectó la IP local.")
 
         val lock = wifi.createMulticastLock("NexoraPocketHost-SSDP")
         return try {
@@ -79,8 +79,11 @@ object NetworkPortMapper {
         val dhcp = wifi.dhcpInfo ?: return failure("No se detectó el router Wi-Fi.")
         if (dhcp.gateway == 0 || dhcp.ipAddress == 0) return failure("No se detectó la puerta de enlace.")
         val gateway = intToAddress(dhcp.gateway)
-        val local = intToAddress(dhcp.ipAddress)
+        val local = intToAddress(dhcp.ipAddress).hostAddress ?: return failure("No se detectó la IP local.")
+        val lock = wifi.createMulticastLock("NexoraPocketHost-SSDP-delete")
         return try {
+            lock.setReferenceCounted(false)
+            lock.acquire()
             val igd = discoverIgd(gateway)
             if (igd != null && deleteUpnpMapping(igd, port)) {
                 MappingResult(true, "UPnP IGD", gateway.hostAddress, local, null, port, "Regla UPnP eliminada.")
@@ -91,6 +94,8 @@ object NetworkPortMapper {
             }
         } catch (e: Exception) {
             failure(e.message ?: "No se pudo eliminar la regla.", gateway.hostAddress, local)
+        } finally {
+            try { if (lock.isHeld) lock.release() } catch (_: Exception) {}
         }
     }
 
@@ -111,7 +116,9 @@ object NetworkPortMapper {
                 val headers = String(packet.data, 0, packet.length)
                 val location = headers.lineSequence().firstOrNull { it.startsWith("LOCATION:", true) }
                     ?.substringAfter(':')?.trim() ?: return null
+                if (packet.address != gateway) return null
                 val descriptionUrl = URL(location)
+                if (!isGatewayUrl(descriptionUrl, gateway)) return null
                 val xml = readUrl(descriptionUrl)
                 val factory = DocumentBuilderFactory.newInstance()
                 factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
@@ -125,6 +132,8 @@ object NetworkPortMapper {
                     if (!type.contains("WANIPConnection") && !type.contains("WANPPPConnection")) continue
                     val control = element.getElementsByTagName("controlURL").item(0)?.textContent ?: continue
                     val resolved = URL(descriptionUrl, control)
+                    if (!isGatewayUrl(resolved, gateway)) continue
+                    if (!Regex("urn:schemas-upnp-org:service:WAN(IP|PPP)Connection:[12]").matches(type.trim())) continue
                     return IgdService(resolved, type.trim())
                 }
             } catch (_: java.net.SocketTimeoutException) {
@@ -162,6 +171,7 @@ object NetworkPortMapper {
     private fun soap(service: IgdService, action: String, body: String): String? {
         val connection = service.controlUrl.openConnection() as HttpURLConnection
         return try {
+            connection.instanceFollowRedirects = false
             connection.connectTimeout = 2500
             connection.readTimeout = 2500
             connection.requestMethod = "POST"
@@ -172,7 +182,7 @@ object NetworkPortMapper {
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
 <s:Body>$body</s:Body></s:Envelope>"""
             connection.outputStream.use { it.write(envelope.toByteArray(Charsets.UTF_8)) }
-            val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
+            val stream = if (connection.responseCode in 200..299) connection.inputStream else return null
             stream?.bufferedReader()?.use { it.readText() }
         } finally {
             connection.disconnect()
@@ -182,6 +192,7 @@ object NetworkPortMapper {
     private fun mapNatPmp(gateway: InetAddress, local: String, port: Int, lease: Int): MappingResult {
         DatagramSocket().use { socket ->
             socket.soTimeout = 2500
+            socket.connect(gateway, 5351)
             val request = ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN)
                 .put(0.toByte()).put(2.toByte()).putShort(0).putShort(port.toShort())
                 .putShort(port.toShort()).putInt(lease).array()
@@ -189,16 +200,16 @@ object NetworkPortMapper {
             val bytes = ByteArray(32)
             val packet = DatagramPacket(bytes, bytes.size)
             socket.receive(packet)
-            if (packet.length < 16 || bytes[0].toInt() != 0 || bytes[1].toInt() != 130) {
+            if (packet.length < 16 || bytes[0].toInt() != 0 || (bytes[1].toInt() and 0xff) != 130) {
                 return failure("El router no respondió a NAT-PMP.", gateway.hostAddress, local)
             }
             val b = ByteBuffer.wrap(bytes, 0, packet.length).order(ByteOrder.BIG_ENDIAN)
             b.position(2)
             val resultCode = b.short.toInt() and 0xffff
             b.int // epoch
-            b.short // private port
+            val privatePort = b.short.toInt() and 0xffff
             val publicPort = b.short.toInt() and 0xffff
-            if (resultCode != 0 || publicPort == 0) return failure("NAT-PMP rechazó la regla (código $resultCode).", gateway.hostAddress, local)
+            if (resultCode != 0 || privatePort != port || publicPort == 0) return failure("NAT-PMP rechazó la regla (código $resultCode).", gateway.hostAddress, local)
             val external = try { getNatPmpExternalAddress(gateway, socket) } catch (_: Exception) { null }
             return MappingResult(true, "NAT-PMP", gateway.hostAddress, local, external, publicPort,
                 "El router aceptó el mapeo TCP. La accesibilidad desde Internet todavía debe probarse.")
@@ -211,13 +222,14 @@ object NetworkPortMapper {
         val bytes = ByteArray(32)
         val packet = DatagramPacket(bytes, bytes.size)
         socket.receive(packet)
-        if (packet.length < 12 || bytes[1].toInt() != 128) return null
+        if (packet.length < 12 || (bytes[1].toInt() and 0xff) != 128) return null
         return InetAddress.getByAddress(bytes.copyOfRange(8, 12)).hostAddress
     }
 
     private fun deleteNatPmp(gateway: InetAddress, port: Int): Boolean {
         DatagramSocket().use { socket ->
             socket.soTimeout = 1800
+            socket.connect(gateway, 5351)
             val request = ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN)
                 .put(0.toByte()).put(2.toByte()).putShort(0).putShort(port.toShort())
                 .putShort(0).putInt(0).array()
@@ -225,13 +237,17 @@ object NetworkPortMapper {
             val bytes = ByteArray(32)
             val packet = DatagramPacket(bytes, bytes.size)
             socket.receive(packet)
-            return packet.length >= 16 && bytes[1].toInt() == 130 && bytes[3].toInt() == 0
+            return packet.length >= 16 && (bytes[1].toInt() and 0xff) == 130 && bytes[2].toInt() == 0 && bytes[3].toInt() == 0
         }
     }
+
+    private fun isGatewayUrl(url: URL, gateway: InetAddress): Boolean =
+        url.protocol == "http" && url.userInfo == null && url.host == gateway.hostAddress
 
     private fun readUrl(url: URL): String {
         val connection = url.openConnection() as HttpURLConnection
         return try {
+            connection.instanceFollowRedirects = false
             connection.connectTimeout = 2500
             connection.readTimeout = 2500
             connection.getInputStream().bufferedReader().use { it.readText() }
