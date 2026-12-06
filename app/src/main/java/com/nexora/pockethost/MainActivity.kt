@@ -6,6 +6,15 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,12 +48,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val Bg = Color(0xFF090817)
-private val Panel = Color(0xFF17162E)
-private val PanelAlt = Color(0xFF211A3B)
-private val Purple = Color(0xFFA855F7)
-private val Cyan = Color(0xFF22D3EE)
-private val Muted = Color(0xFFAAA8C8)
+private val Bg = Color(0xFF080D18)
+private val Panel = Color(0xFF131C2C)
+private val PanelAlt = Color(0xFF1C2940)
+private val Purple = Color(0xFF7651D1)
+private val Cyan = Color(0xFF57DEF1)
+private val Muted = Color(0xFFB5C3D8)
 private val Green = Color(0xFF6EE7B7)
 private val Danger = Color(0xFFFF8585)
 
@@ -66,7 +75,10 @@ private fun PocketHostApp() {
     val store = remember { ProjectStore(context) }
     val scope = rememberCoroutineScope()
     var projects by remember { mutableStateOf(store.load()) }
-    var screen by remember { mutableStateOf(Screen.HOME) }
+    var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
+    BackHandler(enabled = screen != Screen.HOME) { screen = Screen.HOME }
+    val intro = remember { Animatable(0.94f) }
+    LaunchedEffect(Unit) { intro.animateTo(1f, tween(420, easing = FastOutSlowInEasing)) }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -83,15 +95,25 @@ private fun PocketHostApp() {
         HostingRegistry.setListener { handler.post { refresh++ } }
         onDispose { HostingRegistry.setListener(null) }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(screen) {
         while (true) {
-            refresh++
+            if (screen != Screen.SETTINGS) refresh++
             delay(2000L)
         }
     }
 
-    val addresses = remember(refresh) { NetworkAddressProvider.addresses() }
-    val profile = remember(refresh) { DeviceProfileProvider.read(context) }
+    val addresses by produceState(initialValue = emptyList<NetworkAddress>(), context) {
+        while (true) {
+            value = withContext(Dispatchers.IO) { NetworkAddressProvider.addresses() }
+            delay(8000L)
+        }
+    }
+    val profile by produceState(initialValue = remember { DeviceProfileProvider.read(context) }, context) {
+        while (true) {
+            value = withContext(Dispatchers.IO) { DeviceProfileProvider.read(context) }
+            delay(8000L)
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {
@@ -183,7 +205,7 @@ private fun PocketHostApp() {
         Scaffold(
             containerColor = Bg,
             bottomBar = {
-                NavigationBar(containerColor = Color(0xFF111025), contentColor = Muted) {
+                NavigationBar(containerColor = Color(0xFF101827), contentColor = Muted) {
                     listOf(Screen.HOME, Screen.PROJECTS, Screen.NETWORK, Screen.STATS, Screen.SETTINGS).forEach { item ->
                         val icon = when (item) {
                             Screen.HOME -> Icons.Default.Home
@@ -196,7 +218,7 @@ private fun PocketHostApp() {
                             selected = screen == item,
                             onClick = { screen = item },
                             icon = { Icon(icon, item.label) },
-                            label = { Text(item.label, fontSize = 9.sp) },
+                            label = { Text(item.label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = Cyan, selectedTextColor = Color(0xFFE9D5FF),
                                 indicatorColor = PanelAlt, unselectedIconColor = Muted, unselectedTextColor = Muted
@@ -208,33 +230,34 @@ private fun PocketHostApp() {
         ) { padding ->
             Column(
                 Modifier.fillMaxSize().padding(padding)
-                    .background(Brush.verticalGradient(listOf(Color(0xFF17102C), Bg, Bg)))
+                    .background(Brush.verticalGradient(listOf(Color(0xFF101C32), Bg, Bg)))
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("N E X O R A", color = Color(0xFFD8B4FE), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        Text("PocketHost", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("NEXORA DIGITAL", color = Cyan, fontSize = 11.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Bold)
+                        Text("PocketHost", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.graphicsLayer { scaleX = intro.value; scaleY = intro.value; alpha = intro.value })
                     }
-                    Surface(color = PanelAlt, shape = CircleShape) {
-                        Icon(Icons.Default.WifiTethering, null, tint = Cyan, modifier = Modifier.padding(11.dp).size(21.dp))
+                    Surface(onClick = { screen = Screen.NETWORK }, color = PanelAlt, shape = CircleShape) {
+                        Icon(Icons.Default.WifiTethering, "Diagnóstico de red", tint = Cyan, modifier = Modifier.padding(14.dp).size(22.dp))
                     }
                 }
 
-                when (screen) {
+                Crossfade(targetState = screen, animationSpec = tween(140), modifier = Modifier.weight(1f), label = "screen") { destination ->
+                when (destination) {
                     Screen.HOME -> HomeScreen(
-                        projects, addresses, profile, externalHost, busy,
+                        projects, addresses, profile, externalHost, busy, refresh,
                         ::importZip, { screen = Screen.PROJECTS }, ::startProject, ::stopProject,
                         { deleteTarget = it }, ::openLocal, ::shareProject, { screen = Screen.NETWORK }
                     )
                     Screen.PROJECTS -> ProjectsScreen(
-                        projects, addresses, externalHost, busy, ::importZip,
+                        projects, addresses, externalHost, busy, refresh, ::importZip,
                         ::startProject, ::stopProject, { deleteTarget = it }, ::openLocal, ::shareProject
                     )
                     Screen.NETWORK -> NetworkScreen(
-                        addresses, externalHost, projects, mappingBusy, portMappingMessage,
+                        addresses, externalHost, projects, mappingBusy, portMappingMessage, refresh,
                         { screen = Screen.SETTINGS },
                         { project ->
                             if (!HostingRegistry.isRunning(project.id)) {
@@ -283,6 +306,7 @@ private fun PocketHostApp() {
                             }
                         }, profile
                     )
+                }
                 }
             }
         }
@@ -354,6 +378,7 @@ private fun HomeScreen(
     profile: DeviceProfile,
     externalHost: String,
     busy: Boolean,
+    refresh: Int,
     onImport: () -> Unit,
     onProjects: () -> Unit,
     onStart: (SiteProject) -> Unit,
@@ -367,8 +392,8 @@ private fun HomeScreen(
     val active = projects.sumOf { HostingStats.snapshot(it.id).activeConnections }
     val requests = projects.sumOf { HostingStats.snapshot(it.id).totalRequests }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 17.dp, vertical = 5.dp)) {
-        HeroCard()
-        Spacer(Modifier.height(12.dp))
+        HeroCard(online)
+        Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Metric("PROYECTOS", projects.size.toString(), Icons.Default.Folder, Modifier.weight(1f))
             Metric("EN LÍNEA", online.toString(), Icons.Default.Dns, Modifier.weight(1f))
@@ -411,19 +436,29 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun HeroCard() {
-    Row(
-        Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(23.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF351A52), Color(0xFF1C2042), Color(0xFF10364A))), RoundedCornerShape(23.dp))
-            .padding(start = 17.dp, top = 17.dp, bottom = 16.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
+private fun HeroCard(online: Int? = null) {
+    val shape = RoundedCornerShape(26.dp)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = Panel,
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF344A68))
     ) {
-        Column(Modifier.weight(1f)) {
-            Text("TU TELÉFONO ES EL SERVIDOR", color = Color(0xFFE9D5FF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-            Text("Nexora\\nPocketHost", color = Color.White, fontSize = 26.sp, lineHeight = 29.sp, fontWeight = FontWeight.ExtraBold)
-            Text("Directo · Sin nube · Sin túneles", color = Color(0xFFD0CBE4), fontSize = 10.sp)
+        Row(
+            Modifier.background(Brush.linearGradient(listOf(Color(0xFF25264D), Color(0xFF152C46), Color(0xFF10333E))))
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(if ((online ?: 0) > 0) Green else Cyan))
+                    Text(if (online == null) "INFRAESTRUCTURA LOCAL" else if (online > 0) "$online SITIOS ACTIVOS" else "SERVIDOR LISTO", color = Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+                Text("Tu teléfono.\nTu servidor.", color = Color.White, fontSize = 29.sp, lineHeight = 32.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Alojamiento directo, bajo tu control.", color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+            }
+            Nexo(Modifier.width(100.dp).height(120.dp))
         }
-        Nexo(Modifier.width(105.dp).height(116.dp))
     }
 }
 
@@ -461,8 +496,8 @@ private fun Metric(label: String, value: String, icon: androidx.compose.ui.graph
         Column(Modifier.padding(10.dp)) {
             Icon(icon, null, tint = Cyan, modifier = Modifier.size(18.dp))
             Spacer(Modifier.height(5.dp))
-            Text(value, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(label, color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+            Text(value, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 2)
         }
     }
 }
@@ -470,8 +505,8 @@ private fun Metric(label: String, value: String, icon: androidx.compose.ui.graph
 @Composable
 private fun Section(title: String, action: String? = null, onAction: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, color = Color(0xFFE6E0F7), fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.weight(1f))
-        if (action != null && onAction != null) Text(action, color = Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable(onClick = onAction))
+        Text(title, color = Color(0xFFE6E0F7), fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        if (action != null && onAction != null) Text(action, color = Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable(onClick = onAction).padding(vertical = 12.dp, horizontal = 4.dp))
     }
 }
 
@@ -501,7 +536,7 @@ private fun ProjectCard(
                     Text(ProjectAddress.internalAlias(project.slug) + " · Puerto " + project.port, color = Muted, fontSize = 9.sp)
                 }
                 Surface(color = if (running) Color(0xFF123B35) else Color(0xFF382447), shape = CircleShape) {
-                    Text(if (running) "EN LÍNEA" else "DETENIDO", color = if (running) Green else Color(0xFFE9B9FF), fontSize = 8.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
+                    Text(if (running) "ACTIVO" else "DETENIDO", color = if (running) Green else Color(0xFFE9B9FF), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
                 }
             }
             SmallUrl("Este teléfono", "http://127.0.0.1:" + project.port, Purple)
@@ -515,8 +550,8 @@ private fun ProjectCard(
                     Spacer(Modifier.width(3.dp))
                     Text(if (running) "DETENER" else "INICIAR", fontSize = 10.sp)
                 }
-                OutlinedButton(onClick = onOpen, shape = RoundedCornerShape(11.dp), contentPadding = PaddingValues(horizontal = 9.dp)) { Icon(Icons.Default.OpenInBrowser, null) }
-                if (direct != null) OutlinedButton(onClick = onShare, shape = RoundedCornerShape(11.dp), contentPadding = PaddingValues(horizontal = 9.dp)) { Icon(Icons.Default.Share, null, tint = Cyan) }
+                IconButton(onClick = onOpen, enabled = running) { Icon(Icons.Default.OpenInBrowser, "Abrir sitio local") }
+                if (direct != null) IconButton(onClick = onShare, enabled = running) { Icon(Icons.Default.Share, "Compartir dirección externa", tint = if (running) Cyan else Muted) }
                 IconButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, "Eliminar", tint = Danger) }
             }
         }
@@ -525,9 +560,15 @@ private fun ProjectCard(
 
 @Composable
 private fun SmallUrl(label: String, url: String, color: Color) {
-    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        Text(label, color = Muted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-        Text(url, color = color, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    val clipboard = LocalClipboardManager.current
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(label, color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Text(url, color = color, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        IconButton(onClick = { clipboard.setText(AnnotatedString(url)) }) {
+            Icon(Icons.Default.ContentCopy, "Copiar dirección", tint = Muted, modifier = Modifier.size(18.dp))
+        }
     }
 }
 
@@ -537,6 +578,7 @@ private fun ProjectsScreen(
     addresses: List<NetworkAddress>,
     externalHost: String,
     busy: Boolean,
+    refresh: Int,
     onImport: () -> Unit,
     onStart: (SiteProject) -> Unit,
     onStop: (SiteProject) -> Unit,
@@ -571,6 +613,7 @@ private fun NetworkScreen(
     projects: List<SiteProject>,
     mappingBusy: Boolean,
     mappingMessage: String?,
+    refresh: Int,
     onSettings: () -> Unit,
     onMapPort: (SiteProject) -> Unit,
     onRemovePort: (SiteProject) -> Unit
@@ -748,9 +791,9 @@ private fun DeviceSummary(profile: DeviceProfile) {
 private fun InfoCard(title: String, body: String) {
     Surface(color = Panel, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         Column(Modifier.padding(12.dp)) {
-            Text(title, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(3.dp))
-            Text(body, color = Muted, fontSize = 10.sp)
+            Text(body, color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
         }
     }
 }
@@ -758,8 +801,8 @@ private fun InfoCard(title: String, body: String) {
 @Composable
 private fun InfoValue(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = Muted, fontSize = 10.sp, modifier = Modifier.weight(1f))
-        Text(value, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Text(value, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -770,7 +813,7 @@ private fun EmptyProjects() {
             Icon(Icons.Default.FolderOff, null, tint = Purple, modifier = Modifier.size(34.dp))
             Spacer(Modifier.height(8.dp))
             Text("Todavía no tienes páginas", color = Color.White, fontWeight = FontWeight.SemiBold)
-            Text("Importa un ZIP con index.html en la raíz.", color = Muted, fontSize = 10.sp)
+            Text("Importa un ZIP con index.html en la raíz.", color = Muted, fontSize = 13.sp)
         }
     }
 }
