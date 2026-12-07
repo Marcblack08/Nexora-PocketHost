@@ -27,7 +27,16 @@ internal data class MappingRecord(
 
 /** Durable journal; an uncertain operation is never retried with another protocol automatically.
  * No router mutations are wired into the application in this phase. */
-internal class MappingJournal(context: Context) {
+internal class MappingJournal private constructor(context: Context) {
+    companion object {
+        @Volatile private var instance: MappingJournal? = null
+        fun instance(context: Context): MappingJournal = instance ?: synchronized(this) {
+            instance ?: MappingJournal(context.applicationContext).also {
+                it.reconcileAfterRestart()
+                instance = it
+            }
+        }
+    }
     private val prefs = context.applicationContext.getSharedPreferences("secure_mapping_v1", Context.MODE_PRIVATE)
 
     @Synchronized
