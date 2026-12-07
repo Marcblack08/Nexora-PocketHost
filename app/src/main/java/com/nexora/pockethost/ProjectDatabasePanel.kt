@@ -53,6 +53,23 @@ internal fun ProjectDatabasePanel(project: SiteProject) {
         }
     }
 
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) runOperation {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    require(n > 0 && output.size() + n <= 3 * 1024 * 1024) { "Respaldo demasiado grande." }
+                    output.write(buffer, 0, n)
+                }
+                output.toByteArray()
+            } ?: error("No se pudo leer el respaldo.")
+            ProjectDatabase.restore(context, project.id, bytes)
+        }
+    }
+
     OutlinedButton(onClick = {
         open = true; key = ""; value = ""; publish = false; status = ""; rows = emptyList()
         runOperation {}
@@ -96,7 +113,10 @@ internal fun ProjectDatabasePanel(project: SiteProject) {
                 OutlinedButton(enabled = !busy, onClick = { exporter.launch("pockethost-${project.id.take(8)}-backup.json") }) {
                     Text("EXPORTAR JSON")
                 }
-                Text("La exportación incluye datos privados. Guarda el archivo en un lugar seguro. No incluye restauración automática.")
+                OutlinedButton(enabled = !busy && rows.isEmpty(), onClick = { importer.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }) {
+                    Text("RESTAURAR JSON EN BASE VACÍA")
+                }
+                Text("El respaldo contiene datos privados sin cifrar. La restauración solo admite bases vacías y deja todos los registros privados.")
             }
         },
         confirmButton = { TextButton(enabled = !busy, onClick = { open = false }) { Text("CERRAR") } }
