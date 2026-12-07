@@ -567,6 +567,7 @@ private fun ProjectCard(
     onShare: () -> Unit
 ) {
     val lan = HostingRegistry.isLan(project.id)
+    val https = HostingRegistry.isHttps(project.id)
     val endpoint = HostingRegistry.endpoint(project.id)
     Surface(color = Panel, shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)), modifier = Modifier.fillMaxWidth().padding(bottom = 9.dp)) {
         Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -581,14 +582,16 @@ private fun ProjectCard(
                     Text(if (running) "ACTIVO" else "DETENIDO", color = if (running) Green else Color(0xFFE9B9FF), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
                 }
             }
-            if (endpoint != null) SmallUrl(if (lan) "Red local · sesión temporal" else "Este teléfono", endpoint, if (lan) Cyan else Purple)
-            Text(if (lan) "LAN autorizada · hasta 30 minutos · HTTP" else "Modo privado · sin acceso a Internet", color = if (lan) Cyan else Green, fontSize = 11.sp)
+            if (endpoint != null) SmallUrl(if (https) "HTTPS · acceso externo sin verificar" else if (lan) "Red local · sesión temporal" else "Este teléfono", endpoint, if (lan) Cyan else Purple)
+            if (https) Text("TCP interno: " + (HostingRegistry.localHttpsPort(project.id)?.toString() ?: "iniciando") + " · retira la regla manual del router al terminar", color = Muted, fontSize = 10.sp)
+            Text(if (https) "HTTPS experimental · hasta 30 minutos" else if (lan) "LAN autorizada · hasta 30 minutos · HTTP" else "Modo privado · sin acceso a Internet", color = if (lan) Cyan else Green, fontSize = 11.sp)
             if (!HostingRegistry.hasServer(project.id)) {
                 OutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.Wifi, null)
                     Spacer(Modifier.width(6.dp))
                     Text("INICIAR EN RED LOCAL")
                 }
+                ManualHttpsPanel(project)
             }
             ProjectDatabasePanel(project)
             if (error != null) Text(error, color = Danger, fontSize = 10.sp)
@@ -682,7 +685,7 @@ private fun NetworkScreen(
             }
         }
         Section("SEGURIDAD DE RED")
-        InfoCard("Privado y LAN temporal", "Inicia en modo privado o autoriza una sesión LAN de 30 minutos desde la tarjeta del proyecto. Solo se acepta IPv4 privada de la Wi-Fi autorizada. La apertura de puertos sigue suspendida; puedes consultar compatibilidad sin modificar el router.")
+        InfoCard("Privado y LAN temporal", "Inicia en modo privado o autoriza una sesión LAN de 30 minutos desde la tarjeta del proyecto. Solo se acepta IPv4 privada de la Wi-Fi autorizada. El mapeo automático sigue suspendido. HTTPS manual experimental requiere certificado, DNS y reenvío configurado por ti.")
         Button(onClick = onInspectRouter, enabled = !mappingBusy, modifier = Modifier.fillMaxWidth()) { Text("DIAGNOSTICAR ROUTER · SOLO LECTURA") }
         if (mappingBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
         mappingMessage?.let { InfoCard("Diagnóstico", it) }
@@ -749,7 +752,7 @@ private fun SettingsScreen(
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(17.dp)) {
         Section("SEGURIDAD DE RED")
-        InfoCard("Publicación suspendida", "La configuración pública sigue suspendida. Puedes usar la vista privada o autorizar una sesión LAN temporal.")
+        InfoCard("Publicación suspendida", "El mapeo automático sigue suspendido. Puedes probar HTTPS manual con tu dominio y certificado de confianza.")
         Section("CAPACIDAD DEL DISPOSITIVO")
         Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -781,7 +784,7 @@ private fun NetworkSummary(addresses: List<NetworkAddress>, externalHost: String
                 Text("VER →", color = Cyan, fontSize = 9.sp)
             }
             Text(addresses.firstOrNull()?.address ?: "No se detectó dirección de red", color = Muted, fontSize = 10.sp)
-            Text("Privado / LAN temporal · publicación externa suspendida", color = Green, fontSize = 10.sp)
+            Text("Privado / LAN temporal · HTTPS manual experimental", color = Green, fontSize = 10.sp)
         }
     }
 }
