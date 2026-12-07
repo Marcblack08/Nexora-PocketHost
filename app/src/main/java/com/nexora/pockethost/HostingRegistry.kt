@@ -18,6 +18,7 @@ object HostingRegistry {
     fun isLan(id: String) = sessions.containsKey(id)
     fun isHttps(id: String) = tlsSessions.containsKey(id)
     fun localHttpsPort(id: String): Int? = if (isHttps(id)) servers[id]?.boundAddress()?.port else null
+    fun publicationProbe(id: String): String? = if (isHttps(id) && endpoint(id) != null) servers[id]?.publicationProbe() else null
     fun error(id: String): String? = errors[id]
     fun stats(id: String): StatsSnapshot = HostingStats.snapshot(id)
 
