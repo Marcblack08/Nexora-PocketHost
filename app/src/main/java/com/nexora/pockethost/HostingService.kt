@@ -36,7 +36,10 @@ class HostingService : Service() {
             STOP -> {
                 intent.getStringExtra(EXTRA_ID)?.let(HostingRegistry::stop)
                 updateNotification()
-                if (HostingRegistry.runningCount() == 0) stopForeground(STOP_FOREGROUND_REMOVE)
+                if (HostingRegistry.runningCount() == 0) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
             STOP_ALL -> {
                 HostingRegistry.stopAll()
@@ -44,7 +47,7 @@ class HostingService : Service() {
                 stopSelf()
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun notification(): Notification {
@@ -58,6 +61,11 @@ class HostingService : Service() {
 
     private fun updateNotification() {
         getSystemService(NotificationManager::class.java).notify(ID, notification())
+    }
+
+    override fun onDestroy() {
+        HostingRegistry.stopAll()
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
