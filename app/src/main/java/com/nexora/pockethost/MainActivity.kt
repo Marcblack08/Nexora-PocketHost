@@ -85,7 +85,7 @@ private fun PocketHostApp() {
     var deleteTarget by remember { mutableStateOf<SiteProject?>(null) }
     var projectNameInput by remember { mutableStateOf("") }
     var showNameDialog by remember { mutableStateOf(false) }
-    var externalHost by remember { mutableStateOf(DirectAccessSettingsStore.loadHost(context)) }
+    var externalHost by remember { mutableStateOf("") }
     var hostDraft by remember { mutableStateOf(externalHost) }
     var portMappingMessage by remember { mutableStateOf<String?>(null) }
     var mappingBusy by remember { mutableStateOf(false) }
@@ -126,7 +126,7 @@ private fun PocketHostApp() {
                 store.save(projects)
                 projectNameInput = ""
                 screen = Screen.PROJECTS
-                message = "Proyecto importado. Pulsa INICIAR para servirlo desde este teléfono. La dirección LAN aparece en la tarjeta."
+                message = "Proyecto importado. Pulsa INICIAR y abre la vista privada desde este teléfono."
             } catch (e: Exception) {
                 message = e.message ?: "No se pudo importar el ZIP."
             } finally {
@@ -170,23 +170,8 @@ private fun PocketHostApp() {
         }
     }
 
-    fun directLink(project: SiteProject): String? {
-        DirectAccessSettingsStore.directUrl(project, externalHost)?.let { return it }
-        return addresses.firstOrNull { it.isPublicRoutable }?.url(project.port)
-    }
-
     fun shareProject(project: SiteProject) {
-        val link = directLink(project)
-        if (link == null) {
-            message = "No hay una IP pública disponible. Revisa la pestaña Red. Para IPv4 debes configurar una IP pública y abrir el puerto en el router; si tu operador usa CGNAT no se podrá entrar directamente."
-            return
-        }
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, project.name)
-            putExtra(Intent.EXTRA_TEXT, link)
-        }
-        context.startActivity(Intent.createChooser(send, "Compartir dirección directa"))
+        message = "La publicación pública está bloqueada en esta fase de seguridad."
     }
 
     fun removeProject(project: SiteProject) {
@@ -259,39 +244,8 @@ private fun PocketHostApp() {
                     Screen.NETWORK -> NetworkScreen(
                         addresses, externalHost, projects, mappingBusy, portMappingMessage, refresh,
                         { screen = Screen.SETTINGS },
-                        { project ->
-                            if (!HostingRegistry.isRunning(project.id)) {
-                                portMappingMessage = "Primero inicia el proyecto para que el puerto TCP tenga un servicio escuchando."
-                            } else {
-                                mappingBusy = true
-                                portMappingMessage = "Buscando router UPnP/NAT-PMP y solicitando el mapeo TCP..."
-                                scope.launch {
-                                    val result = withContext(Dispatchers.IO) {
-                                        NetworkPortMapper.mapTcpPort(context, project.port, 3600)
-                                    }
-                                    mappingBusy = false
-                                    portMappingMessage = buildString {
-                                        append(result.message)
-                                        append("\nProtocolo: ").append(result.protocol)
-                                        result.gateway?.let { append("\nRouter: ").append(it) }
-                                        result.localAddress?.let { append("\nTeléfono: ").append(it) }
-                                        result.externalAddress?.let { append("\nIP externa: ").append(it) }
-                                        result.externalPort?.let { append("\nPuerto externo TCP: ").append(it) }
-                                        append("\nLa regla tiene una duración solicitada de 1 hora. Comprueba el acceso desde otra red.")
-                                    }
-                                }
-                            }
-                        },
-                        { project ->
-                            mappingBusy = true
-                            scope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    NetworkPortMapper.removeTcpPort(context, project.port)
-                                }
-                                mappingBusy = false
-                                portMappingMessage = result.message
-                            }
-                        }
+                        { portMappingMessage = "Publicación pública bloqueada por seguridad." },
+                        { portMappingMessage = "Elimina únicamente tus reglas antiguas desde el panel del router." }
                     )
                     Screen.STATS -> StatsScreen(projects, refresh)
                     Screen.SETTINGS -> SettingsScreen(
@@ -523,9 +477,7 @@ private fun ProjectCard(
     onOpen: () -> Unit,
     onShare: () -> Unit
 ) {
-    val lan = addresses.firstOrNull { !it.isPublicRoutable }
-    val direct = DirectAccessSettingsStore.directUrl(project, externalHost)
-        ?: addresses.firstOrNull { it.isPublicRoutable }?.url(project.port)
+    // Only the private loopback endpoint is available in phase 1.
     Surface(color = Panel, shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)), modifier = Modifier.fillMaxWidth().padding(bottom = 9.dp)) {
         Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -540,9 +492,7 @@ private fun ProjectCard(
                 }
             }
             SmallUrl("Este teléfono", "http://127.0.0.1:" + project.port, Purple)
-            if (lan != null) SmallUrl("Otros equipos en la misma red", lan.url(project.port), Cyan)
-            if (direct != null) SmallUrl("Acceso directo externo · sin verificar", direct, Green)
-            else Text("Internet mundial: no hay IP pública directa configurada.", color = Muted, fontSize = 9.sp)
+            Text("Modo privado · sin acceso LAN ni Internet", color = Green, fontSize = 11.sp)
             if (error != null) Text(error, color = Danger, fontSize = 10.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = if (running) onStop else onStart, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = if (running) Color(0xFF4A315F) else Purple), shape = RoundedCornerShape(11.dp), contentPadding = PaddingValues(horizontal = 7.dp)) {
@@ -551,7 +501,6 @@ private fun ProjectCard(
                     Text(if (running) "DETENER" else "INICIAR", fontSize = 10.sp)
                 }
                 IconButton(onClick = onOpen, enabled = running) { Icon(Icons.Default.OpenInBrowser, "Abrir sitio local") }
-                if (direct != null) IconButton(onClick = onShare, enabled = running) { Icon(Icons.Default.Share, "Compartir dirección externa", tint = if (running) Cyan else Muted) }
                 IconButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, "Eliminar", tint = Danger) }
             }
         }
@@ -632,36 +581,10 @@ private fun NetworkScreen(
                 }
             }
         }
-        Section("MAPEO AUTOMÁTICO DEL ROUTER")
-        InfoCard("UPnP IGD / NAT-PMP", "Solo se usa en Wi-Fi y únicamente después de pulsar el botón. Solicita al router una regla TCP temporal de 1 hora. No se contacta con servidores externos ni se crea un túnel. Algunos routers desactivan estas funciones.")
-        projects.forEach { project ->
-            Surface(color = Panel, shape = RoundedCornerShape(13.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text(project.name + " · TCP " + project.port, color = Color.White, fontWeight = FontWeight.Bold)
-                    Text(if (HostingRegistry.isRunning(project.id)) "Servidor activo" else "Servidor detenido: inicia el proyecto antes de abrir el puerto.", color = Muted, fontSize = 10.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onMapPort(project) }, enabled = !mappingBusy && HostingRegistry.isRunning(project.id), modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
-                            Text("ABRIR TCP EN ROUTER", fontSize = 9.sp)
-                        }
-                        OutlinedButton(onClick = { onRemovePort(project) }, enabled = !mappingBusy, modifier = Modifier.weight(1f)) {
-                            Text("CERRAR REGLA", fontSize = 9.sp)
-                        }
-                    }
-                }
-            }
-        }
-        if (mappingBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        mappingMessage?.let { InfoCard("Resultado del router", it) }
-        Section("ACCESO DESDE OTROS PAÍSES")
-        InfoCard("IPv4 pública", "Si el router tiene IPv4 pública y acepta la regla TCP, el acceso directo puede funcionar. Si la WAN del router está en 10/8, 172.16/12, 192.168/16 o 100.64/10, puede existir doble NAT o CGNAT.")
-        InfoCard("IPv6 global", "Usa una IPv6 global unicast y permite el puerto TCP en el firewall IPv6 del router y del operador. UPnP/NAT-PMP IPv4 no abre automáticamente el firewall IPv6.")
-        InfoCard("CGNAT", "El mapeo del router doméstico no atraviesa el CGNAT del operador. Solicita IPv4 pública o conectividad IPv6 entrante a tu proveedor.")
-        InfoCard("Prueba real", "La respuesta UPnP/NAT-PMP solo confirma que el router aceptó la regla. No demuestra que el puerto sea accesible desde Internet. Prueba desde otro teléfono usando datos móviles de otro operador.")
-        Button(onClick = onSettings, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
-            Icon(Icons.Default.Settings, null)
-            Spacer(Modifier.width(6.dp))
-            Text("CONFIGURAR DIRECCIÓN EXTERNA")
-        }
+        Section("SEGURIDAD DE RED")
+        InfoCard("Modo privado activo", "Solo se escucha en 127.0.0.1. UPnP, NAT-PMP y SSDP están suspendidos hasta completar HTTPS, verificación de reglas y pruebas de seguridad.")
+        InfoCard("Reglas anteriores", "Si abriste puertos con una versión anterior, revisa el panel de tu router y elimina únicamente las reglas de PocketHost que reconozcas. La app no puede confirmar su titularidad.")
+        InfoCard("CGNAT", "La publicación directa seguirá dependiendo de tu proveedor, del firewall y de una dirección pública accesible.")
         Spacer(Modifier.height(9.dp))
         Text("Conexión directa únicamente: sin nube, proxy, túnel ni hosting de terceros.", color = Muted, fontSize = 10.sp)
     }
@@ -721,26 +644,8 @@ private fun SettingsScreen(
     profile: DeviceProfile
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(17.dp)) {
-        Section("IP PÚBLICA / HOST EXTERNO")
-        Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("IPv4 pública, IPv6 o host (opcional)", color = Color.White, fontWeight = FontWeight.Bold)
-                Text("Introduce una IPv4 pública sin protocolo ni puerto. También puedes dejarlo vacío. La app no consulta servicios externos para descubrir tu IP.", color = Muted, fontSize = 10.sp)
-                OutlinedTextField(
-                    value = hostDraft,
-                    onValueChange = onHostChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("IP pública o host") },
-                    placeholder = { Text("Ej. 203.0.113.10") }
-                )
-                Button(onClick = onSave, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
-                    Icon(Icons.Default.Save, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("GUARDAR DIRECCIÓN")
-                }
-            }
-        }
+        Section("SEGURIDAD DE RED")
+        InfoCard("Publicación suspendida", "La configuración de IP pública y el mapeo automático volverán cuando estén disponibles los controles de seguridad. Por ahora, utiliza la vista privada.")
         Section("CAPACIDAD DEL DISPOSITIVO")
         Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -772,7 +677,7 @@ private fun NetworkSummary(addresses: List<NetworkAddress>, externalHost: String
                 Text("VER →", color = Cyan, fontSize = 9.sp)
             }
             Text(addresses.firstOrNull()?.address ?: "No se detectó dirección de red", color = Muted, fontSize = 10.sp)
-            Text(if (externalHost.isBlank()) "Internet: requiere IP pública accesible" else "Host externo: " + externalHost, color = Color(0xFFE9D5FF), fontSize = 9.sp)
+            Text("Modo privado · publicación externa suspendida", color = Green, fontSize = 10.sp)
         }
     }
 }
