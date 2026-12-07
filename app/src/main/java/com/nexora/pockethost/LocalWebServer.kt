@@ -25,10 +25,23 @@ class LocalWebServer(
     maxWorkers: Int = (Runtime.getRuntime().availableProcessors().coerceIn(1, 4)),
     private val bindHost: String = "127.0.0.1",
     private val peerAllowed: (java.net.InetAddress) -> Boolean = { it.isLoopbackAddress },
-    private val publicData: (() -> String)? = null
+    private val publicData: (() -> String)? = null,
+    private val serverFactory: javax.net.ServerSocketFactory = javax.net.ServerSocketFactory.getDefault(),
+    private val expectedHost: String? = null
 ) {
     private val running = AtomicBoolean(false)
     private val clients = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+    private val acceptedAt = java.util.concurrent.ConcurrentHashMap<Socket, Long>()
+    private val watchdog = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "PocketHost-watchdog-$port").apply { isDaemon = true }
+    }
+    private fun forget(client: Socket) { clients.remove(client); acceptedAt.remove(client) }
+    private fun reapClients() {
+        val now = System.nanoTime()
+        acceptedAt.forEach { (client, start) ->
+            if (now - start >= TimeUnit.SECONDS.toNanos(60)) try { client.close() } catch (_: Exception) {}
+        }
+    }
     private val workers = ThreadPoolExecutor(
         1,
         maxWorkers.coerceIn(1, 4),
@@ -53,7 +66,12 @@ class LocalWebServer(
                 require(root.isDirectory && File(root, "index.html").isFile) {
                     "No se encontró index.html en la carpeta del sitio."
                 }
-                val server = ServerSocket()
+                val server = serverFactory.createServerSocket()
+                if (server is javax.net.ssl.SSLServerSocket) {
+                    server.enabledProtocols = server.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
+                    require(server.enabledProtocols.isNotEmpty())
+                    server.useClientMode = false
+                }
                 server.reuseAddress = true
                 val bindAddress = java.net.InetAddress.getByName(bindHost)
                 require(bindAddress.hostAddress == bindHost && (bindAddress.isLoopbackAddress || LanPolicy.isPrivate(bindAddress))) {
@@ -63,18 +81,21 @@ class LocalWebServer(
                 socket = server
                 if (!running.get()) { server.close(); return@Thread }
                 HostingStats.serverStarted(id)
+                watchdog.scheduleAtFixedRate(::reapClients, 1L, 1L, TimeUnit.SECONDS)
                 onStarted()
 
                 while (running.get()) {
                     val client = server.accept()
                     if (!peerAllowed(client.inetAddress)) { client.close(); continue }
+                    if (clients.count { it.inetAddress == client.inetAddress } >= 8) { client.close(); continue }
                     clients.add(client)
-                    if (!running.get()) { clients.remove(client); client.close(); break }
+                    acceptedAt[client] = System.nanoTime()
+                    if (!running.get()) { forget(client); client.close(); break }
                     try {
-                        workers.execute { try { handle(client) } finally { clients.remove(client) } }
+                        workers.execute { try { handle(client) } finally { forget(client) } }
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
                         HostingStats.overloaded(id)
-                        try { writeBusyAndClose(client) } finally { clients.remove(client) }
+                        try { client.close() } finally { forget(client) }
                     }
                 }
             } catch (e: Exception) {
@@ -92,6 +113,7 @@ class LocalWebServer(
                 try { socket?.close() } catch (_: Exception) {}
                 socket = null
                 closeClients()
+                watchdog.shutdownNow()
                 workers.shutdownNow()
                 HostingRegistry.onServerStopped(id, this)
             }
@@ -103,16 +125,45 @@ class LocalWebServer(
         client.use { connection ->
             try {
                 if (!peerAllowed(connection.inetAddress)) return
-                connection.soTimeout = 10_000
+                connection.soTimeout = 5000
+                if (connection is javax.net.ssl.SSLSocket) connection.startHandshake()
                 val input = BufferedInputStream(connection.getInputStream())
                 val output = BufferedOutputStream(connection.getOutputStream())
                 val requestLine = readLine(input) ?: return
                 val parts = requestLine.split(' ', limit = 3)
-                if (parts.size < 2) {
+                if (parts.size != 3 || parts[2] !in listOf("HTTP/1.0", "HTTP/1.1") ||
+                    !parts[1].startsWith("/") || parts[1].startsWith("//") || parts[1].any { it.code < 33 || it.code > 126 }) {
                     sendText(output, 400, "Bad Request", "Solicitud HTTP no válida")
                     return
                 }
 
+                val headers = mutableMapOf<String, String>()
+                var headerBytes = 0
+                while (true) {
+                    val line = readLine(input) ?: return
+                    headerBytes += line.length + 2
+                    if (headerBytes > 16384 || headers.size >= 64) return
+                    if (line.isEmpty()) break
+                    val colon = line.indexOf(':')
+                    if (colon <= 0) return
+                    val key = line.substring(0, colon).lowercase(java.util.Locale.ROOT)
+                    if (!key.matches(Regex("[a-z0-9-]+")) || key in headers) return
+                    headers[key] = line.substring(colon + 1).trim()
+                }
+                if (headers["transfer-encoding"] != null || headers["content-length"].let { it != null && it != "0" }) {
+                    sendText(output, 400, "Bad Request", "Cuerpo de solicitud no admitido")
+                    return
+                }
+                val host = headers["host"]
+                val actualPort = boundAddress()?.port ?: return
+                val allowed = if (expectedHost == null) {
+                    setOf(bindHost, "$bindHost:$actualPort") + if (bindHost == "127.0.0.1")
+                        setOf("localhost", "localhost:$actualPort") else emptySet()
+                } else setOf(expectedHost, "$expectedHost:443", "$expectedHost:$actualPort")
+                if (host == null || host.lowercase(java.util.Locale.ROOT) !in allowed) {
+                    sendText(output, 400, "Bad Request", "Host no autorizado")
+                    return
+                }
                 val method = parts[0]
                 if (method != "GET" && method != "HEAD") {
                     sendText(output, 405, "Method Not Allowed", "Solo se permiten GET y HEAD")
@@ -153,7 +204,7 @@ class LocalWebServer(
                 }
                 val relativePath = decodedPath.removePrefix("/").ifBlank { "index.html" }
                 val segments = relativePath.split('/')
-                if (segments.any { it == ".." || it == "." }) {
+                if (decodedPath.any { it.code < 32 || it == '\\' || it.code == 127 } || segments.any { it == ".." || it == "." }) {
                     sendText(output, 403, "Forbidden", "Acceso denegado")
                     HostingStats.response(id, connection.inetAddress?.hostAddress, decodedPath, 403, 0)
                     return
@@ -203,6 +254,7 @@ class LocalWebServer(
                     file.inputStream().buffered().use { source ->
                         val buffer = ByteArray(16 * 1024)
                         while (true) {
+                            if (!running.get() || !peerAllowed(connection.inetAddress)) return
                             val count = source.read(buffer)
                             if (count < 0) break
                             output.write(buffer, 0, count)
@@ -223,22 +275,18 @@ class LocalWebServer(
     }
 
     private fun readLine(input: BufferedInputStream): String? {
-        val bytes = ArrayList<Byte>(128)
-        var terminated = false
-        while (bytes.size < 8192) {
-            val value = input.read()
-            if (value < 0) {
-                terminated = true
-                break
+        val bytes = java.io.ByteArrayOutputStream(128)
+        while (bytes.size() < 8192) {
+            val b = input.read()
+            if (b < 0) return null
+            if (b == 13) {
+                if (input.read() != 10) return null
+                return bytes.toString("US-ASCII")
             }
-            if (value == 10) {
-                terminated = true
-                break
-            }
-            if (value != 13) bytes.add(value.toByte())
+            if (b !in 32..126 && b != 9) return null
+            bytes.write(b)
         }
-        if (!terminated) return null
-        return if (bytes.isEmpty()) null else bytes.toByteArray().toString(Charsets.UTF_8)
+        return null
     }
 
     private fun sendText(
@@ -293,12 +341,14 @@ class LocalWebServer(
     private fun closeClients() {
         clients.forEach { try { it.close() } catch (_: Exception) {} }
         clients.clear()
+        acceptedAt.clear()
     }
 
     fun stop() {
         running.set(false)
         try { socket?.close() } catch (_: Exception) {}
         closeClients()
+        watchdog.shutdownNow()
         workers.shutdownNow()
     }
 }
