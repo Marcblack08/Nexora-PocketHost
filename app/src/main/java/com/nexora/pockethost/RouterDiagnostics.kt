@@ -125,7 +125,7 @@ internal object RouterDiagnostics {
             val request = "GET $target HTTP/1.1\r\nHost: ${scope.selected.gateway.hostAddress}:$port\r\n" +
                 "Connection: close\r\nAccept-Encoding: identity\r\n\r\n"
             socket.getOutputStream().write(request.toByteArray(Charsets.US_ASCII))
-            val input = object : FilterInputStream(socket.getInputStream().buffered()) {
+            val input = object : FilterInputStream(socket.getInputStream()) {
                 override fun read(): Int {
                     socket.soTimeout = scope.timeout(deadline)
                     return super.read()
@@ -135,7 +135,7 @@ internal object RouterDiagnostics {
                     return super.read(b, off, len)
                 }
             }
-            return RouterHttpCodec.readDescription(input)
+            return RouterHttpCodec.readDescription(input.buffered())
         }
     }
 }
