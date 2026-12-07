@@ -43,6 +43,7 @@ class HostingService : Service() {
         when (intent?.action) {
             START -> {
                 val id = intent.getStringExtra(EXTRA_ID) ?: return START_NOT_STICKY
+                if (!ProjectDataPolicy.validProject(id)) return START_NOT_STICKY
                 val name = intent.getStringExtra(EXTRA_NAME) ?: "Sitio web"
                 val port = intent.getIntExtra(EXTRA_PORT, 8081)
                 val lanIdentity = intent.getStringExtra(EXTRA_LAN_IDENTITY)
@@ -59,7 +60,8 @@ class HostingService : Service() {
                 if (folder.isDirectory) {
                     val profile = DeviceProfileProvider.read(applicationContext)
                     val maxWorkers = if (profile.lowRamDevice || profile.totalMemoryMb < 2048) 2 else 4
-                    HostingRegistry.start(SiteProject(id, name, port, System.currentTimeMillis()), folder, maxWorkers, profile.recommendedSites, session)
+                    HostingRegistry.start(SiteProject(id, name, port, System.currentTimeMillis()), folder, maxWorkers, profile.recommendedSites, session,
+                        publicData = { ProjectDatabase.publicJson(applicationContext, id) })
                 }
                 updateNotification()
                 scheduleMonitor()
