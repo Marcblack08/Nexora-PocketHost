@@ -24,7 +24,8 @@ class LocalWebServer(
     private val port: Int,
     maxWorkers: Int = (Runtime.getRuntime().availableProcessors().coerceIn(1, 4)),
     private val bindHost: String = "127.0.0.1",
-    private val peerAllowed: (java.net.InetAddress) -> Boolean = { it.isLoopbackAddress }
+    private val peerAllowed: (java.net.InetAddress) -> Boolean = { it.isLoopbackAddress },
+    private val publicData: (() -> String)? = null
 ) {
     private val running = AtomicBoolean(false)
     private val clients = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
@@ -128,6 +129,28 @@ class LocalWebServer(
                     return
                 }
 
+                if (decodedPath == "/_pockethost" || decodedPath.startsWith("/_pockethost/")) {
+                    if (decodedPath != "/_pockethost/data" || publicData == null ||
+                        !running.get() || !peerAllowed(connection.inetAddress)) {
+                        sendText(output, 404, "Not Found", "Recurso no encontrado")
+                        return
+                    }
+                    val body = try { publicData.invoke().toByteArray(Charsets.UTF_8) }
+                    catch (_: Exception) {
+                        sendText(output, 503, "Service Unavailable", "Datos no disponibles")
+                        return
+                    }
+                    if (!running.get() || !peerAllowed(connection.inetAddress)) return
+                    val header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n" +
+                        "Content-Length: ${body.size}\r\nConnection: close\r\nCache-Control: no-store\r\n" +
+                        "X-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-origin\r\n\r\n"
+                    output.write(header.toByteArray(Charsets.US_ASCII))
+                    if (method == "GET") output.write(body)
+                    output.flush()
+                    HostingStats.response(id, connection.inetAddress?.hostAddress, decodedPath, 200,
+                        if (method == "GET") body.size.toLong() else 0L)
+                    return
+                }
                 val relativePath = decodedPath.removePrefix("/").ifBlank { "index.html" }
                 val segments = relativePath.split('/')
                 if (segments.any { it == ".." || it == "." }) {
@@ -160,6 +183,12 @@ class LocalWebServer(
                 }
 
                 if (!running.get() || !peerAllowed(connection.inetAddress)) return
+                if (file.extension.lowercase(java.util.Locale.ROOT) in setOf("db", "sqlite", "sqlite3", "sql") ||
+                    file.name.lowercase(java.util.Locale.ROOT).endsWith("-wal") ||
+                    file.name.lowercase(java.util.Locale.ROOT).endsWith("-shm")) {
+                    sendText(output, 404, "Not Found", "Recurso no encontrado")
+                    return
+                }
                 val contentType = mime(file.extension)
                 val header = "HTTP/1.1 200 OK\r\n" +
                     "Content-Type: $contentType\r\n" +
