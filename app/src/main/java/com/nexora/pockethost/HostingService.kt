@@ -56,12 +56,22 @@ class HostingService : Service() {
                     }
                     LanSession(applicationContext, network)
                 } else null
+                val ticket = intent.getStringExtra(EXTRA_TLS_TICKET)
+                val tls = if (ticket != null) {
+                    val identity = lanIdentity?.let { TlsLaunchTickets.consume(ticket, id, it) }
+                    if (identity == null || session == null) {
+                        HostingRegistry.reportError(id, "Autorización HTTPS vencida o inválida.")
+                        if (!HostingRegistry.hasServers()) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+                        return START_NOT_STICKY
+                    }
+                    identity
+                } else null
                 val folder = File(filesDir, "sites/$id")
                 if (folder.isDirectory) {
                     val profile = DeviceProfileProvider.read(applicationContext)
                     val maxWorkers = if (profile.lowRamDevice || profile.totalMemoryMb < 2048) 2 else 4
                     HostingRegistry.start(SiteProject(id, name, port, System.currentTimeMillis()), folder, maxWorkers, profile.recommendedSites, session,
-                        publicData = { ProjectDatabase.publicJson(applicationContext, id) })
+                        publicData = { ProjectDatabase.publicJson(applicationContext, id) }, tls = tls)
                 }
                 updateNotification()
                 scheduleMonitor()
@@ -112,6 +122,7 @@ class HostingService : Service() {
         const val EXTRA_NAME = "project_name"
         const val EXTRA_PORT = "project_port"
         const val EXTRA_LAN_IDENTITY = "lan_identity"
+        const val EXTRA_TLS_TICKET = "tls_ticket"
         private const val CHANNEL = "pockethost_server"
         private const val ID = 4101
     }
