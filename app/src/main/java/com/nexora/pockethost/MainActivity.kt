@@ -89,6 +89,8 @@ private fun PocketHostApp() {
     var hostDraft by remember { mutableStateOf(externalHost) }
     var portMappingMessage by remember { mutableStateOf<String?>(null) }
     var mappingBusy by remember { mutableStateOf(false) }
+    var lanTarget by remember { mutableStateOf<Pair<SiteProject, LanNetwork>?>(null) }
+    var lanConfirmed by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val handler = Handler(Looper.getMainLooper())
@@ -140,12 +142,14 @@ private fun PocketHostApp() {
         showNameDialog = true
     }
 
-    fun startProject(project: SiteProject) {
+    fun startProject(project: SiteProject, lanIdentity: String? = null) {
+        if (HostingRegistry.hasServer(project.id)) return
         val intent = Intent(context, HostingService::class.java).apply {
             action = HostingService.START
             putExtra(HostingService.EXTRA_ID, project.id)
             putExtra(HostingService.EXTRA_NAME, project.name)
             putExtra(HostingService.EXTRA_PORT, project.port)
+            if (lanIdentity != null) putExtra(HostingService.EXTRA_LAN_IDENTITY, lanIdentity)
         }
         try {
             if (android.os.Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
@@ -164,14 +168,23 @@ private fun PocketHostApp() {
 
     fun openLocal(project: SiteProject) {
         try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:" + project.port)))
+            val endpoint = HostingRegistry.endpoint(project.id)
+            if (endpoint == null) { message = "Inicia una sesión válida primero."; return }
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(endpoint)))
         } catch (_: Exception) {
             message = "No se encontró un navegador."
         }
     }
 
     fun shareProject(project: SiteProject) {
-        message = "La publicación pública está bloqueada en esta fase de seguridad."
+        if (HostingRegistry.hasServer(project.id)) return
+        val network = LanSession.current(context)
+        if (network == null) {
+            message = "Conecta una Wi-Fi de confianza con IPv4 privada y puerta de enlace válida, sin VPN."
+        } else {
+            lanConfirmed = false
+            lanTarget = project to network
+        }
     }
 
     fun removeProject(project: SiteProject) {
@@ -234,12 +247,12 @@ private fun PocketHostApp() {
                 when (destination) {
                     Screen.HOME -> HomeScreen(
                         projects, addresses, profile, externalHost, busy, refresh,
-                        ::importZip, { screen = Screen.PROJECTS }, ::startProject, ::stopProject,
+                        ::importZip, { screen = Screen.PROJECTS }, { startProject(it) }, ::stopProject,
                         { deleteTarget = it }, ::openLocal, ::shareProject, { screen = Screen.NETWORK }
                     )
                     Screen.PROJECTS -> ProjectsScreen(
                         projects, addresses, externalHost, busy, refresh, ::importZip,
-                        ::startProject, ::stopProject, { deleteTarget = it }, ::openLocal, ::shareProject
+                        { startProject(it) }, ::stopProject, { deleteTarget = it }, ::openLocal, ::shareProject
                     )
                     Screen.NETWORK -> NetworkScreen(
                         addresses, externalHost, projects, mappingBusy, portMappingMessage, refresh,
@@ -263,6 +276,29 @@ private fun PocketHostApp() {
                 }
                 }
             }
+        }
+
+        lanTarget?.let { (project, network) ->
+            AlertDialog(
+                onDismissRequest = { lanTarget = null },
+                title = { Text("Autorizar red local por 30 minutos") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Wi-Fi: ${network.local.hostAddress}/${network.prefix} · Router: ${network.gateway.hostAddress}")
+                        Text("Solo equipos de esta subred. HTTP sin cifrado ni autenticación; no sirvas datos sensibles. No se abre ningún puerto en el router. La sesión termina al cambiar de red o al vencer.")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = lanConfirmed, onCheckedChange = { lanConfirmed = it })
+                            Text("Confío en esta red y revisé que no existan reglas antiguas de reenvío ni DMZ para este teléfono.")
+                        }
+                    }
+                },
+                confirmButton = { TextButton(enabled = lanConfirmed, onClick = {
+                    lanTarget = null
+                    startProject(project, network.identity)
+                }) { Text("AUTORIZAR LAN") } },
+                dismissButton = { TextButton(onClick = { lanTarget = null }) { Text("CANCELAR") } },
+                containerColor = Panel
+            )
         }
 
         deleteTarget?.let { project ->
@@ -477,7 +513,8 @@ private fun ProjectCard(
     onOpen: () -> Unit,
     onShare: () -> Unit
 ) {
-    // Only the private loopback endpoint is available in phase 1.
+    val lan = HostingRegistry.isLan(project.id)
+    val endpoint = HostingRegistry.endpoint(project.id)
     Surface(color = Panel, shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF302A50)), modifier = Modifier.fillMaxWidth().padding(bottom = 9.dp)) {
         Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -491,8 +528,15 @@ private fun ProjectCard(
                     Text(if (running) "ACTIVO" else "DETENIDO", color = if (running) Green else Color(0xFFE9B9FF), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
                 }
             }
-            SmallUrl("Este teléfono", "http://127.0.0.1:" + project.port, Purple)
-            Text("Modo privado · sin acceso LAN ni Internet", color = Green, fontSize = 11.sp)
+            if (endpoint != null) SmallUrl(if (lan) "Red local · sesión temporal" else "Este teléfono", endpoint, if (lan) Cyan else Purple)
+            Text(if (lan) "LAN autorizada · hasta 30 minutos · HTTP" else "Modo privado · sin acceso a Internet", color = if (lan) Cyan else Green, fontSize = 11.sp)
+            if (!HostingRegistry.hasServer(project.id)) {
+                OutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.Wifi, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("INICIAR EN RED LOCAL")
+                }
+            }
             if (error != null) Text(error, color = Danger, fontSize = 10.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = if (running) onStop else onStart, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = if (running) Color(0xFF4A315F) else Purple), shape = RoundedCornerShape(11.dp), contentPadding = PaddingValues(horizontal = 7.dp)) {
@@ -582,7 +626,7 @@ private fun NetworkScreen(
             }
         }
         Section("SEGURIDAD DE RED")
-        InfoCard("Modo privado activo", "Solo se escucha en 127.0.0.1. UPnP, NAT-PMP y SSDP están suspendidos hasta completar HTTPS, verificación de reglas y pruebas de seguridad.")
+        InfoCard("Privado y LAN temporal", "Inicia en modo privado o autoriza una sesión LAN de 30 minutos desde la tarjeta del proyecto. Solo se acepta IPv4 privada de la Wi-Fi autorizada. UPnP, NAT-PMP y SSDP permanecen suspendidos.")
         InfoCard("Reglas anteriores", "Si abriste puertos con una versión anterior, revisa el panel de tu router y elimina únicamente las reglas de PocketHost que reconozcas. La app no puede confirmar su titularidad.")
         InfoCard("CGNAT", "La publicación directa seguirá dependiendo de tu proveedor, del firewall y de una dirección pública accesible.")
         Spacer(Modifier.height(9.dp))
@@ -645,7 +689,7 @@ private fun SettingsScreen(
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(17.dp)) {
         Section("SEGURIDAD DE RED")
-        InfoCard("Publicación suspendida", "La configuración de IP pública y el mapeo automático volverán cuando estén disponibles los controles de seguridad. Por ahora, utiliza la vista privada.")
+        InfoCard("Publicación suspendida", "La configuración pública sigue suspendida. Puedes usar la vista privada o autorizar una sesión LAN temporal.")
         Section("CAPACIDAD DEL DISPOSITIVO")
         Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -677,7 +721,7 @@ private fun NetworkSummary(addresses: List<NetworkAddress>, externalHost: String
                 Text("VER →", color = Cyan, fontSize = 9.sp)
             }
             Text(addresses.firstOrNull()?.address ?: "No se detectó dirección de red", color = Muted, fontSize = 10.sp)
-            Text("Modo privado · publicación externa suspendida", color = Green, fontSize = 10.sp)
+            Text("Privado / LAN temporal · publicación externa suspendida", color = Green, fontSize = 10.sp)
         }
     }
 }
