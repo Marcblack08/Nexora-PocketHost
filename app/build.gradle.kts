@@ -10,8 +10,8 @@ android {
         applicationId = "com.nexora.pockethost"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.6.0"
+        versionCode = 7
+        versionName = "0.7.0-beta.2"
     }
     buildFeatures { compose = true }
     compileOptions {

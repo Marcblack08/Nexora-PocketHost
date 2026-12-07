@@ -14,17 +14,36 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Read-only static HTTP server. It listens on all Android network interfaces so
- * devices on the LAN (and a properly routed public connection) can reach it.
+ * Read-only static HTTP server. Default is IPv4 loopback; an authorized LAN
+ * session may select a single private IPv4 address with a peer allow policy.
  * It never executes server-side code from an imported ZIP.
  */
 class LocalWebServer(
     private val id: String,
     private val root: File,
     private val port: Int,
-    maxWorkers: Int = (Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
+    maxWorkers: Int = (Runtime.getRuntime().availableProcessors().coerceIn(1, 4)),
+    private val bindHost: String = "127.0.0.1",
+    private val peerAllowed: (java.net.InetAddress) -> Boolean = { it.isLoopbackAddress },
+    private val publicData: (() -> String)? = null,
+    private val serverFactory: javax.net.ServerSocketFactory = javax.net.ServerSocketFactory.getDefault(),
+    private val expectedHost: String? = null
 ) {
     private val running = AtomicBoolean(false)
+    private val probeToken = if (expectedHost != null) java.util.UUID.randomUUID().toString() else null
+    internal fun publicationProbe(): String? = probeToken?.takeIf { isRunning() }
+    private val clients = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+    private val acceptedAt = java.util.concurrent.ConcurrentHashMap<Socket, Long>()
+    private val watchdog = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "PocketHost-watchdog-$port").apply { isDaemon = true }
+    }
+    private fun forget(client: Socket) { clients.remove(client); acceptedAt.remove(client) }
+    private fun reapClients() {
+        val now = System.nanoTime()
+        acceptedAt.forEach { (client, start) ->
+            if (now - start >= TimeUnit.SECONDS.toNanos(60)) try { client.close() } catch (_: Exception) {}
+        }
+    }
     private val workers = ThreadPoolExecutor(
         1,
         maxWorkers.coerceIn(1, 4),
@@ -37,6 +56,8 @@ class LocalWebServer(
 
     @Volatile private var socket: ServerSocket? = null
 
+    internal fun boundAddress() = socket?.localSocketAddress as? InetSocketAddress
+
     fun isRunning(): Boolean =
         running.get() && socket?.isBound == true && socket?.isClosed == false
 
@@ -47,20 +68,41 @@ class LocalWebServer(
                 require(root.isDirectory && File(root, "index.html").isFile) {
                     "No se encontró index.html en la carpeta del sitio."
                 }
-                val server = ServerSocket()
-                server.reuseAddress = true
-                server.bind(InetSocketAddress("::", port), 64)
+                val server = serverFactory.createServerSocket()
                 socket = server
+                if (server is javax.net.ssl.SSLServerSocket) {
+                    server.enabledProtocols = server.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
+                    require(server.enabledProtocols.isNotEmpty())
+                    server.enabledCipherSuites = server.enabledCipherSuites.filter { suite ->
+                        suite.startsWith("TLS_AES_") || suite == "TLS_CHACHA20_POLY1305_SHA256" ||
+                            (suite.startsWith("TLS_ECDHE_") && (suite.contains("_GCM_") || suite.contains("_CHACHA20_")))
+                    }.toTypedArray()
+                    require(server.enabledCipherSuites.isNotEmpty())
+                    server.useClientMode = false
+                }
+                server.reuseAddress = true
+                val bindAddress = java.net.InetAddress.getByName(bindHost)
+                require(bindAddress.hostAddress == bindHost && (bindAddress.isLoopbackAddress || LanPolicy.isPrivate(bindAddress))) {
+                    "Solo se admite una dirección IPv4 local explícita."
+                }
+                server.bind(InetSocketAddress(bindAddress, port), 64)
+                if (!running.get()) { server.close(); return@Thread }
                 HostingStats.serverStarted(id)
+                watchdog.scheduleAtFixedRate(::reapClients, 1L, 1L, TimeUnit.SECONDS)
                 onStarted()
 
                 while (running.get()) {
                     val client = server.accept()
+                    if (!peerAllowed(client.inetAddress)) { client.close(); continue }
+                    if (clients.count { it.inetAddress == client.inetAddress } >= 8) { client.close(); continue }
+                    clients.add(client)
+                    acceptedAt[client] = System.nanoTime()
+                    if (!running.get()) { forget(client); client.close(); break }
                     try {
-                        workers.execute { handle(client) }
+                        workers.execute { try { handle(client) } finally { forget(client) } }
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
                         HostingStats.overloaded(id)
-                        writeBusyAndClose(client)
+                        try { client.close() } finally { forget(client) }
                     }
                 }
             } catch (e: Exception) {
@@ -77,8 +119,10 @@ class LocalWebServer(
                 running.set(false)
                 try { socket?.close() } catch (_: Exception) {}
                 socket = null
+                closeClients()
+                watchdog.shutdownNow()
                 workers.shutdownNow()
-                HostingRegistry.onServerStopped(id)
+                HostingRegistry.onServerStopped(id, this)
             }
         }, "PocketHost-accept-$port").apply { isDaemon = true }.start()
     }
@@ -87,16 +131,46 @@ class LocalWebServer(
         HostingStats.connectionOpened(id)
         client.use { connection ->
             try {
-                connection.soTimeout = 10_000
+                if (!peerAllowed(connection.inetAddress)) return
+                connection.soTimeout = 5000
+                if (connection is javax.net.ssl.SSLSocket) connection.startHandshake()
                 val input = BufferedInputStream(connection.getInputStream())
                 val output = BufferedOutputStream(connection.getOutputStream())
                 val requestLine = readLine(input) ?: return
                 val parts = requestLine.split(' ', limit = 3)
-                if (parts.size < 2) {
+                if (parts.size != 3 || parts[2] !in listOf("HTTP/1.0", "HTTP/1.1") ||
+                    !parts[1].startsWith("/") || parts[1].startsWith("//") || parts[1].any { it.code < 33 || it.code > 126 }) {
                     sendText(output, 400, "Bad Request", "Solicitud HTTP no válida")
                     return
                 }
 
+                val headers = mutableMapOf<String, String>()
+                var headerBytes = 0
+                while (true) {
+                    val line = readLine(input) ?: return
+                    headerBytes += line.length + 2
+                    if (headerBytes > 16384 || headers.size >= 64) return
+                    if (line.isEmpty()) break
+                    val colon = line.indexOf(':')
+                    if (colon <= 0) return
+                    val key = line.substring(0, colon).lowercase(java.util.Locale.ROOT)
+                    if (!key.matches(Regex("[a-z0-9-]+")) || key in headers) return
+                    headers[key] = line.substring(colon + 1).trim()
+                }
+                if (headers["transfer-encoding"] != null || headers["content-length"].let { it != null && it != "0" }) {
+                    sendText(output, 400, "Bad Request", "Cuerpo de solicitud no admitido")
+                    return
+                }
+                val host = headers["host"]
+                val actualPort = boundAddress()?.port ?: return
+                val allowed = if (expectedHost == null) {
+                    setOf(bindHost, "$bindHost:$actualPort") + if (bindHost == "127.0.0.1")
+                        setOf("localhost", "localhost:$actualPort") else emptySet()
+                } else setOf(expectedHost, "$expectedHost:443", "$expectedHost:$actualPort")
+                if (host == null || host.lowercase(java.util.Locale.ROOT) !in allowed) {
+                    sendText(output, 400, "Bad Request", "Host no autorizado")
+                    return
+                }
                 val method = parts[0]
                 if (method != "GET" && method != "HEAD") {
                     sendText(output, 405, "Method Not Allowed", "Solo se permiten GET y HEAD")
@@ -113,9 +187,44 @@ class LocalWebServer(
                     return
                 }
 
+                if (decodedPath == "/_pockethost/check") {
+                    val token = publicationProbe()
+                    if (token == null || !peerAllowed(connection.inetAddress)) {
+                        sendText(output, 404, "Not Found", "Recurso no encontrado")
+                        return
+                    }
+                    val body = "PocketHost check: $token".toByteArray(Charsets.US_ASCII)
+                    val header = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+                    output.write(header.toByteArray(Charsets.US_ASCII))
+                    if (method == "GET") output.write(body)
+                    output.flush()
+                    return
+                }
+                if (decodedPath == "/_pockethost" || decodedPath.startsWith("/_pockethost/")) {
+                    if (decodedPath != "/_pockethost/data" || publicData == null ||
+                        !running.get() || !peerAllowed(connection.inetAddress)) {
+                        sendText(output, 404, "Not Found", "Recurso no encontrado")
+                        return
+                    }
+                    val body = try { publicData.invoke().toByteArray(Charsets.UTF_8) }
+                    catch (_: Exception) {
+                        sendText(output, 503, "Service Unavailable", "Datos no disponibles")
+                        return
+                    }
+                    if (!running.get() || !peerAllowed(connection.inetAddress)) return
+                    val header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n" +
+                        "Content-Length: ${body.size}\r\nConnection: close\r\nCache-Control: no-store\r\n" +
+                        "X-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-origin\r\n\r\n"
+                    output.write(header.toByteArray(Charsets.US_ASCII))
+                    if (method == "GET") output.write(body)
+                    output.flush()
+                    HostingStats.response(id, connection.inetAddress?.hostAddress, decodedPath, 200,
+                        if (method == "GET") body.size.toLong() else 0L)
+                    return
+                }
                 val relativePath = decodedPath.removePrefix("/").ifBlank { "index.html" }
                 val segments = relativePath.split('/')
-                if (segments.any { it == ".." || it == "." }) {
+                if (decodedPath.any { it.code < 32 || it == '\\' || it.code == 127 } || segments.any { it == ".." || it == "." }) {
                     sendText(output, 403, "Forbidden", "Acceso denegado")
                     HostingStats.response(id, connection.inetAddress?.hostAddress, decodedPath, 403, 0)
                     return
@@ -144,6 +253,13 @@ class LocalWebServer(
                     return
                 }
 
+                if (!running.get() || !peerAllowed(connection.inetAddress)) return
+                if (file.extension.lowercase(java.util.Locale.ROOT) in setOf("db", "sqlite", "sqlite3", "sql") ||
+                    file.name.lowercase(java.util.Locale.ROOT).endsWith("-wal") ||
+                    file.name.lowercase(java.util.Locale.ROOT).endsWith("-shm")) {
+                    sendText(output, 404, "Not Found", "Recurso no encontrado")
+                    return
+                }
                 val contentType = mime(file.extension)
                 val header = "HTTP/1.1 200 OK\r\n" +
                     "Content-Type: $contentType\r\n" +
@@ -158,6 +274,7 @@ class LocalWebServer(
                     file.inputStream().buffered().use { source ->
                         val buffer = ByteArray(16 * 1024)
                         while (true) {
+                            if (!running.get() || !peerAllowed(connection.inetAddress)) return
                             val count = source.read(buffer)
                             if (count < 0) break
                             output.write(buffer, 0, count)
@@ -178,22 +295,18 @@ class LocalWebServer(
     }
 
     private fun readLine(input: BufferedInputStream): String? {
-        val bytes = ArrayList<Byte>(128)
-        var terminated = false
-        while (bytes.size < 8192) {
-            val value = input.read()
-            if (value < 0) {
-                terminated = true
-                break
+        val bytes = java.io.ByteArrayOutputStream(128)
+        while (bytes.size() < 8192) {
+            val b = input.read()
+            if (b < 0) return null
+            if (b == 13) {
+                if (input.read() != 10) return null
+                return bytes.toString("US-ASCII")
             }
-            if (value == 10) {
-                terminated = true
-                break
-            }
-            if (value != 13) bytes.add(value.toByte())
+            if (b !in 32..126 && b != 9) return null
+            bytes.write(b)
         }
-        if (!terminated) return null
-        return if (bytes.isEmpty()) null else bytes.toByteArray().toString(Charsets.UTF_8)
+        return null
     }
 
     private fun sendText(
@@ -245,9 +358,17 @@ class LocalWebServer(
         else -> "application/octet-stream"
     }
 
+    private fun closeClients() {
+        clients.forEach { try { it.close() } catch (_: Exception) {} }
+        clients.clear()
+        acceptedAt.clear()
+    }
+
     fun stop() {
         running.set(false)
         try { socket?.close() } catch (_: Exception) {}
+        closeClients()
+        watchdog.shutdownNow()
         workers.shutdownNow()
     }
 }
