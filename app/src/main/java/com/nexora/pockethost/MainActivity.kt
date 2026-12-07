@@ -199,12 +199,23 @@ private fun PocketHostApp() {
     }
 
     fun removeProject(project: SiteProject) {
-        HostingRegistry.stop(project.id)
-        File(context.filesDir, "sites/" + project.id).deleteRecursively()
-        projects = projects.filterNot { it.id == project.id }
-        store.save(projects)
+        if (busy) return
+        busy = true
         deleteTarget = null
-        refresh++
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    ProjectDatabase.deleteEmpty(context, project.id)
+                    HostingRegistry.stop(project.id)
+                    check(File(context.filesDir, "sites/" + project.id).deleteRecursively()) { "No se pudieron eliminar los archivos." }
+                }
+                projects = projects.filterNot { it.id == project.id }
+                store.save(projects)
+                refresh++
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { message = e.message ?: "No se pudo eliminar el proyecto." }
+            finally { busy = false }
+        }
     }
 
     MaterialTheme(colorScheme = darkColorScheme(
@@ -347,7 +358,7 @@ private fun PocketHostApp() {
             AlertDialog(
                 onDismissRequest = { deleteTarget = null },
                 title = { Text("Eliminar proyecto") },
-                text = { Text("Se borrarán los archivos web de " + project.name + ". La base SQLite se conservará en almacenamiento privado; exporta tus datos antes de eliminar el proyecto. Esta acción no se puede deshacer.") },
+                text = { Text("Se borrarán los archivos web de " + project.name + ". Si la base contiene datos, primero expórtalos y elimina sus registros desde el editor. Esta acción no se puede deshacer.") },
                 confirmButton = { TextButton(onClick = { removeProject(project) }) { Text("ELIMINAR", color = Danger) } },
                 dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("CANCELAR") } },
                 containerColor = Panel
