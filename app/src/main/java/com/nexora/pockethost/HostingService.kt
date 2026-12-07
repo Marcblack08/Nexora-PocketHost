@@ -7,9 +7,29 @@ import android.app.Service
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
 import java.io.File
 
 class HostingService : Service() {
+    private val monitorHandler = Handler(Looper.getMainLooper())
+    private val monitor = object : Runnable {
+        override fun run() {
+            HostingRegistry.stopInvalidLan()
+            if (!HostingRegistry.hasServers()) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return
+            }
+            updateNotification()
+            monitorHandler.postDelayed(this, 1000L)
+        }
+    }
+
+    private fun scheduleMonitor() {
+        monitorHandler.removeCallbacks(monitor)
+        monitorHandler.postDelayed(monitor, 1000L)
+    }
     override fun onCreate() {
         super.onCreate()
         if (Build.VERSION.SDK_INT >= 26) {
@@ -25,18 +45,29 @@ class HostingService : Service() {
                 val id = intent.getStringExtra(EXTRA_ID) ?: return START_NOT_STICKY
                 val name = intent.getStringExtra(EXTRA_NAME) ?: "Sitio web"
                 val port = intent.getIntExtra(EXTRA_PORT, 8081)
+                val lanIdentity = intent.getStringExtra(EXTRA_LAN_IDENTITY)
+                val session = if (lanIdentity != null) {
+                    val network = LanSession.current(applicationContext)
+                    if (network == null || network.identity != lanIdentity) {
+                        HostingRegistry.reportError(id, "La Wi-Fi cambió o no cumple la política LAN.")
+                        if (!HostingRegistry.hasServers()) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+                        return START_NOT_STICKY
+                    }
+                    LanSession(applicationContext, network)
+                } else null
                 val folder = File(filesDir, "sites/$id")
                 if (folder.isDirectory) {
                     val profile = DeviceProfileProvider.read(applicationContext)
                     val maxWorkers = if (profile.lowRamDevice || profile.totalMemoryMb < 2048) 2 else 4
-                    HostingRegistry.start(SiteProject(id, name, port, System.currentTimeMillis()), folder, maxWorkers, profile.recommendedSites)
+                    HostingRegistry.start(SiteProject(id, name, port, System.currentTimeMillis()), folder, maxWorkers, profile.recommendedSites, session)
                 }
                 updateNotification()
+                scheduleMonitor()
             }
             STOP -> {
                 intent.getStringExtra(EXTRA_ID)?.let(HostingRegistry::stop)
                 updateNotification()
-                if (HostingRegistry.runningCount() == 0) {
+                if (!HostingRegistry.hasServers()) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
@@ -64,6 +95,7 @@ class HostingService : Service() {
     }
 
     override fun onDestroy() {
+        monitorHandler.removeCallbacks(monitor)
         HostingRegistry.stopAll()
         super.onDestroy()
     }
@@ -77,6 +109,7 @@ class HostingService : Service() {
         const val EXTRA_ID = "project_id"
         const val EXTRA_NAME = "project_name"
         const val EXTRA_PORT = "project_port"
+        const val EXTRA_LAN_IDENTITY = "lan_identity"
         private const val CHANNEL = "pockethost_server"
         private const val ID = 4101
     }
