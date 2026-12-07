@@ -102,6 +102,43 @@ internal object ProjectDatabase {
         }
     }
 
+    /** Restore only to an empty project, in one transaction. Imported entries are private. */
+    @Synchronized
+    fun restore(context: Context, id: String, bytes: ByteArray) {
+        require(bytes.size in 1..(3 * 1024 * 1024)) { "Archivo de respaldo demasiado grande." }
+        val json = JSONObject(Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString())
+        require(json.getString("format") == "pockethost-data-v1") { "Formato de respaldo no compatible." }
+        val records = json.getJSONArray("records")
+        require(records.length() <= ProjectDataPolicy.MAX_ENTRIES) { "Demasiados registros." }
+        val keys = mutableSetOf<String>()
+        val rows = (0 until records.length()).map {
+            val row = records.getJSONObject(it)
+            val key = row.get("key") as? String ?: error("Clave inválida.")
+            val value = row.get("value") as? String ?: error("Valor inválido.")
+            require(ProjectDataPolicy.validKey(key) && ProjectDataPolicy.validValue(value) && keys.add(key)) {
+                "Registro inválido o duplicado."
+            }
+            DataEntry(key, value, false)
+        }
+        access(context, id) { db ->
+            db.beginTransaction()
+            try {
+                require(android.database.DatabaseUtils.queryNumEntries(db, "records") == 0L) {
+                    "Solo puedes restaurar en una base vacía."
+                }
+                rows.forEach { row ->
+                    val values = ContentValues().apply {
+                        put("entry_key", row.key)
+                        put("entry_value", row.value)
+                        put("published", 0)
+                    }
+                    check(db.insertOrThrow("records", null, values) != -1L)
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
+    }
+
     @Synchronized
     fun backupJson(context: Context, id: String): String =
         JSONObject().put("format", "pockethost-data-v1").put("project", id)
