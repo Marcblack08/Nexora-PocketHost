@@ -44,7 +44,7 @@ object HostingRegistry {
         } else {
             // An ephemeral port avoids deliberately reusing a project's old forwarded port.
             LocalWebServer(project.id, folder, 0, maxWorkers,
-                session.network.local.hostAddress ?: error("IP local no disponible"), session::permits)
+                requireNotNull(session.network.local.hostAddress) { "IP local no disponible" }, session::permits)
         }
         if (session != null) sessions[project.id] = session
         servers[project.id] = server
