@@ -94,6 +94,15 @@ internal object ProjectDatabase {
     }
 
     @Synchronized
+    fun deleteEmpty(context: Context, id: String) {
+        require(entries(context, id).isEmpty()) { "La base de datos contiene registros. Expórtalos y elimínalos desde el editor antes de borrar el proyecto." }
+        val dbName = name(id)
+        if (context.getDatabasePath(dbName).exists()) {
+            check(context.deleteDatabase(dbName)) { "No se pudo eliminar la base vacía." }
+        }
+    }
+
+    @Synchronized
     fun backupJson(context: Context, id: String): String =
         JSONObject().put("format", "pockethost-data-v1").put("project", id)
             .put("records", JSONArray().apply {
