@@ -347,7 +347,7 @@ private fun PocketHostApp() {
             AlertDialog(
                 onDismissRequest = { deleteTarget = null },
                 title = { Text("Eliminar proyecto") },
-                text = { Text("Se borrarán los archivos de " + project.name + ". Esta acción no se puede deshacer.") },
+                text = { Text("Se borrarán los archivos web de " + project.name + ". La base SQLite se conservará en almacenamiento privado; exporta tus datos antes de eliminar el proyecto. Esta acción no se puede deshacer.") },
                 confirmButton = { TextButton(onClick = { removeProject(project) }) { Text("ELIMINAR", color = Danger) } },
                 dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("CANCELAR") } },
                 containerColor = Panel
@@ -579,6 +579,7 @@ private fun ProjectCard(
                     Text("INICIAR EN RED LOCAL")
                 }
             }
+            ProjectDatabasePanel(project)
             if (error != null) Text(error, color = Danger, fontSize = 10.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = if (running) onStop else onStart, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = if (running) Color(0xFF4A315F) else Purple), shape = RoundedCornerShape(11.dp), contentPadding = PaddingValues(horizontal = 7.dp)) {
