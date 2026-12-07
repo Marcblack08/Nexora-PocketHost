@@ -319,7 +319,7 @@ private fun PocketHostApp() {
                         scope.launch {
                             try {
                                 val result = withContext(Dispatchers.IO) { RouterDiagnostics.inspect(context, selected.identity) }
-                                portMappingMessage = "Router: ${result.gateway}\nUPnP: ${result.upnp}\nNAT-PMP: ${result.natPmp}\nNo se modificaron reglas."
+                                portMappingMessage = "IP del teléfono: ${result.local}\nRouter: ${result.gateway}\nUPnP: ${result.upnp}\nNAT-PMP: ${result.natPmp}\nWAN: ${result.wan ?: "no confirmada"}\n${result.diagnosis}\nNo se modificaron reglas."
                             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                             catch (_: Exception) { portMappingMessage = "Diagnóstico interrumpido o red no compatible. No se modificaron reglas." }
                             finally { mappingBusy = false }
@@ -583,7 +583,15 @@ private fun ProjectCard(
                 }
             }
             if (endpoint != null) SmallUrl(if (https) "HTTPS · acceso externo sin verificar" else if (lan) "Red local · sesión temporal" else "Este teléfono", endpoint, if (lan) Cyan else Purple)
-            if (https) Text("TCP interno: " + (HostingRegistry.localHttpsPort(project.id)?.toString() ?: "iniciando") + " · retira la regla manual del router al terminar", color = Muted, fontSize = 10.sp)
+            if (https) {
+                Text("TCP interno: " + (HostingRegistry.localHttpsPort(project.id)?.toString() ?: "iniciando") + " · retira la regla manual del router al terminar", color = Muted, fontSize = 10.sp)
+                val token = HostingRegistry.publicationProbe(project.id)
+                if (endpoint != null && token != null) {
+                    SmallUrl("Comprobación desde otra red", endpoint + "/_pockethost/check", Cyan)
+                    Text("Código esperado: $token", color = Muted, fontSize = 10.sp)
+                    Text("Abre el enlace desde datos móviles u otra red y compara el código. No se marca como publicación verificada automáticamente.", color = Muted, fontSize = 10.sp)
+                }
+            }
             Text(if (https) "HTTPS experimental · hasta 30 minutos" else if (lan) "LAN autorizada · hasta 30 minutos · HTTP" else "Modo privado · sin acceso a Internet", color = if (lan) Cyan else Green, fontSize = 11.sp)
             if (!HostingRegistry.hasServer(project.id)) {
                 OutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth()) {
@@ -752,7 +760,7 @@ private fun SettingsScreen(
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(17.dp)) {
         Section("SEGURIDAD DE RED")
-        InfoCard("Publicación suspendida", "El mapeo automático sigue suspendido. Puedes probar HTTPS manual con tu dominio y certificado de confianza.")
+        InfoCard("Publicación HTTPS manual disponible", "En Proyectos, detén el servidor y elige HTTPS manual. El mapeo automático UPnP/NAT-PMP no está habilitado. Para verificar la red, entra en Red → Diagnosticar router.")
         Section("CAPACIDAD DEL DISPOSITIVO")
         Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -766,7 +774,7 @@ private fun SettingsScreen(
             }
         }
         Section("SEGURIDAD Y LIMITACIONES")
-        InfoCard("Solo sitios estáticos", "HTML, CSS, JavaScript, imágenes, fuentes y documentos. No se ejecuta PHP, Node.js ni bases de datos.")
+        InfoCard("Sitios estáticos + SQLite", "HTML, CSS, JavaScript y API de lectura de datos publicados en SQLite local. No se ejecuta PHP ni Node.js; no hay escrituras web autenticadas.")
         InfoCard("HTTP sin cifrado", "No publiques contraseñas, formularios privados ni información sensible. HTTPS público confiable requiere dominio y certificado; esta versión no depende de un tercero para servir los archivos.")
         InfoCard("El teléfono debe permanecer encendido", "El servidor utiliza CPU, RAM, batería y datos. Android puede detener servicios por ahorro de energía. El modo ligero limita las conexiones para proteger equipos antiguos.")
         InfoCard("Acceso mundial no garantizado", "CGNAT, firewall del operador, router y reglas de IPv6 pueden bloquear las conexiones entrantes aunque el servidor muestre EN LÍNEA.")
