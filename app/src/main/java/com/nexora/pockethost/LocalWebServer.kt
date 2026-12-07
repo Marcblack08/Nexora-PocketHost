@@ -14,15 +14,17 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Read-only static HTTP server. Security phase 1 restricts it to IPv4 loopback.
- * Network publication must not be enabled before its security gates are implemented.
+ * Read-only static HTTP server. Default is IPv4 loopback; an authorized LAN
+ * session may select a single private IPv4 address with a peer allow policy.
  * It never executes server-side code from an imported ZIP.
  */
 class LocalWebServer(
     private val id: String,
     private val root: File,
     private val port: Int,
-    maxWorkers: Int = (Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
+    maxWorkers: Int = (Runtime.getRuntime().availableProcessors().coerceIn(1, 4)),
+    private val bindHost: String = "127.0.0.1",
+    private val peerAllowed: (java.net.InetAddress) -> Boolean = { it.isLoopbackAddress }
 ) {
     private val running = AtomicBoolean(false)
     private val clients = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
@@ -52,7 +54,11 @@ class LocalWebServer(
                 }
                 val server = ServerSocket()
                 server.reuseAddress = true
-                server.bind(InetSocketAddress("127.0.0.1", port), 64)
+                val bindAddress = java.net.InetAddress.getByName(bindHost)
+                require(bindAddress.hostAddress == bindHost && (bindAddress.isLoopbackAddress || LanPolicy.isPrivate(bindAddress))) {
+                    "Solo se admite una dirección IPv4 local explícita."
+                }
+                server.bind(InetSocketAddress(bindAddress, port), 64)
                 socket = server
                 if (!running.get()) { server.close(); return@Thread }
                 HostingStats.serverStarted(id)
@@ -60,6 +66,7 @@ class LocalWebServer(
 
                 while (running.get()) {
                     val client = server.accept()
+                    if (!peerAllowed(client.inetAddress)) { client.close(); continue }
                     clients.add(client)
                     if (!running.get()) { clients.remove(client); client.close(); break }
                     try {
@@ -94,6 +101,7 @@ class LocalWebServer(
         HostingStats.connectionOpened(id)
         client.use { connection ->
             try {
+                if (!peerAllowed(connection.inetAddress)) return
                 connection.soTimeout = 10_000
                 val input = BufferedInputStream(connection.getInputStream())
                 val output = BufferedOutputStream(connection.getOutputStream())
@@ -151,6 +159,7 @@ class LocalWebServer(
                     return
                 }
 
+                if (!running.get() || !peerAllowed(connection.inetAddress)) return
                 val contentType = mime(file.extension)
                 val header = "HTTP/1.1 200 OK\r\n" +
                     "Content-Type: $contentType\r\n" +
