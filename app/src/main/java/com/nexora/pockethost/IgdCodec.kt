@@ -93,6 +93,17 @@ internal object IgdCodec {
         matches.singleOrNull()
     } catch (_: Exception) { null }
 
+    fun externalAddress(bytes: ByteArray, type: String): String? = try {
+        val root = parse(bytes)
+        require(root.localName == "Envelope" && root.namespaceURI == "http://schemas.xmlsoap.org/soap/envelope/")
+        val body = root.children("Body").single()
+        require(body.namespaceURI == root.namespaceURI && body.children("Fault").isEmpty())
+        val response = body.children("GetExternalIPAddressResponse").single()
+        require(response.namespaceURI == type && servicePattern.matches(type))
+        val value = response.field("NewExternalIPAddress") ?: error("Missing address")
+        value.takeIf { WanAddressPolicy.classify(it) != WanAddressPolicy.Kind.UNKNOWN }
+    } catch (_: Exception) { null }
+
     fun entry(bytes: ByteArray, type: String): Entry? = try {
         val root = parse(bytes)
         require(root.localName == "Envelope" && root.namespaceURI == "http://schemas.xmlsoap.org/soap/envelope/")
