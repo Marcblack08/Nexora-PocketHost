@@ -67,9 +67,15 @@ class LocalWebServer(
                     "No se encontró index.html en la carpeta del sitio."
                 }
                 val server = serverFactory.createServerSocket()
+                socket = server
                 if (server is javax.net.ssl.SSLServerSocket) {
                     server.enabledProtocols = server.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
                     require(server.enabledProtocols.isNotEmpty())
+                    server.enabledCipherSuites = server.enabledCipherSuites.filter { suite ->
+                        suite.startsWith("TLS_AES_") || suite == "TLS_CHACHA20_POLY1305_SHA256" ||
+                            (suite.startsWith("TLS_ECDHE_") && (suite.contains("_GCM_") || suite.contains("_CHACHA20_")))
+                    }.toTypedArray()
+                    require(server.enabledCipherSuites.isNotEmpty())
                     server.useClientMode = false
                 }
                 server.reuseAddress = true
@@ -78,7 +84,6 @@ class LocalWebServer(
                     "Solo se admite una dirección IPv4 local explícita."
                 }
                 server.bind(InetSocketAddress(bindAddress, port), 64)
-                socket = server
                 if (!running.get()) { server.close(); return@Thread }
                 HostingStats.serverStarted(id)
                 watchdog.scheduleAtFixedRate(::reapClients, 1L, 1L, TimeUnit.SECONDS)
