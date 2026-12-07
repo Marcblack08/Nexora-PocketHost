@@ -44,6 +44,21 @@ internal class TlsIdentity private constructor(
                 chain.forEach { it.checkValidity() }
                 val leaf = chain.first()
                 require(leaf.basicConstraints == -1 && key.algorithm in listOf("RSA", "EC"))
+                val pub = leaf.publicKey
+                require(pub.algorithm == key.algorithm)
+                when (pub) {
+                    is java.security.interfaces.RSAPublicKey -> require(pub.modulus.bitLength() >= 2048)
+                    is java.security.interfaces.ECPublicKey -> require(pub.params.curve.field.fieldSize >= 256)
+                    else -> error("Tipo de clave no compatible.")
+                }
+                val signature = java.security.Signature.getInstance(if (key.algorithm == "EC") "SHA256withECDSA" else "SHA256withRSA")
+                val challenge = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+                signature.initSign(key)
+                signature.update(challenge)
+                val proof = signature.sign()
+                signature.initVerify(pub)
+                signature.update(challenge)
+                require(signature.verify(proof)) { "La clave privada no corresponde al certificado." }
                 require(leaf.subjectAlternativeNames?.any {
                     it.size >= 2 && it[0] == 2 && (it[1] as? String)?.equals(host, true) == true
                 } == true) { "El certificado no contiene el dominio DNS exacto." }
@@ -78,6 +93,7 @@ internal object TlsLaunchTickets {
         pending.entries.removeAll { it.value.until <= now || it.value.project == project }
         val token = java.util.UUID.randomUUID().toString()
         pending[token] = Ticket(project, network, identity, now + 30000L)
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ synchronized(this) { pending.remove(token) } }, 30000L)
         return token
     }
 
