@@ -1,5 +1,7 @@
 # Nexora PocketHost
 
+**0.7.0-beta.1:** local SQLite, JSON restore and experimental manual HTTPS (no automatic router mapping). See [beta setup and limitations](docs/manual-https-beta.md).
+
 > **Security 0.7.0 review branch:** default loopback preview; optional 30-minute trusted Wi-Fi LAN sessions using an assigned TCP port. Public publication and all router mapping protocols are suspended. The historical 0.5.0/0.6.0 description below is not the current runtime behavior. See [phase 1](docs/security-phase-1.md) and [phase 2](docs/security-phase-2.md).
 
 **Android 0.5.0** — convierte el propio teléfono Android en un servidor web para sitios estáticos importados mediante ZIP. No utiliza Vercel, Cloudflare, CDN, proxy, túnel ni alojamiento de terceros.
