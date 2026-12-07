@@ -27,7 +27,7 @@ object HostingRegistry {
 
     @Synchronized
     internal fun start(project: SiteProject, folder: File, maxWorkers: Int = 2,
-                       maxRunningSites: Int = 1, session: LanSession? = null) {
+                       maxRunningSites: Int = 1, session: LanSession? = null, publicData: (() -> String)? = null) {
         if (servers.containsKey(project.id)) return
         if (servers.size >= maxRunningSites.coerceAtLeast(1)) {
             reportError(project.id, "Este teléfono admite hasta $maxRunningSites sitio(s) simultáneo(s).")
@@ -40,11 +40,11 @@ object HostingRegistry {
         errors.remove(project.id)
         HostingStats.reset(project.id)
         val server = if (session == null) {
-            LocalWebServer(project.id, folder, project.port, maxWorkers)
+            LocalWebServer(project.id, folder, project.port, maxWorkers, publicData = publicData)
         } else {
             // An ephemeral port avoids deliberately reusing a project's old forwarded port.
             LocalWebServer(project.id, folder, 0, maxWorkers,
-                requireNotNull(session.network.local.hostAddress) { "IP local no disponible" }, session::permits)
+                requireNotNull(session.network.local.hostAddress) { "IP local no disponible" }, session::permits, publicData)
         }
         if (session != null) sessions[project.id] = session
         servers[project.id] = server
