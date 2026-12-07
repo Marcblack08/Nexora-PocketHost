@@ -17,7 +17,7 @@ import java.net.URI
 
 /** Explicit read-only discovery. No mapping, renewal, deletion, or external connection. */
 internal object RouterDiagnostics {
-    data class Result(val upnp: String, val natPmp: String, val gateway: String)
+    data class Result(val upnp: String, val natPmp: String, val gateway: String, val local: String, val wan: String?, val diagnosis: String)
 
     private class Scope(val app: Context, val selected: LanNetwork, val network: Network) {
         fun checkNetwork() {
@@ -46,10 +46,15 @@ internal object RouterDiagnostics {
         scope.checkNetwork()
         val igd = try { discover(scope) } catch (_: Exception) { null }
         scope.checkNetwork()
+        val upnpWan = try { igd?.let { externalAddress(scope, it) } } catch (_: Exception) { null }
+        scope.checkNetwork()
+        val mismatch = upnpWan != null && nat != null && upnpWan != nat.address
+        val wan = if (mismatch) null else upnpWan ?: nat?.address
         return Result(
-            if (igd != null) "IGD detectado: ${igd.type.substringAfterLast(":service:")}" else "No confirmado (sin respuesta compatible)",
+            if (igd != null) "IGD detectado: ${igd.type.substringAfterLast(":service:")} · WAN: ${upnpWan ?: "no confirmada"}" else "No confirmado (sin respuesta compatible)",
             if (nat != null) "Respuesta válida; dirección WAN informada: ${nat.address}" else "No confirmado (sin respuesta compatible)",
-            requireNotNull(selected.gateway.hostAddress)
+            requireNotNull(selected.gateway.hostAddress), requireNotNull(selected.local.hostAddress), wan,
+            if (mismatch) "UPnP y NAT-PMP informan WAN distintas; revisa el router manualmente." else WanAddressPolicy.advice(wan)
         )
     }
 
@@ -109,9 +114,14 @@ internal object RouterDiagnostics {
         return IgdCodec.service(readDescription(scope, uri), uri, scope.selected.gateway)
     }
 
-    // This deliberately scoped raw local HTTP GET is needed for legacy routers.
+    private fun externalAddress(scope: Scope, service: IgdCodec.Service): String? {
+        val body = """<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:GetExternalIPAddress xmlns:u="${service.type}"/></s:Body></s:Envelope>"""
+        return IgdCodec.externalAddress(readDescription(scope, service.control, service.type, body), service.type)
+    }
+
+    // This deliberately scoped raw local HTTP GET / read-only SOAP is needed for legacy routers.
     // The app-wide cleartext policy remains disabled; no proxy, DNS, redirect, cookies or credentials.
-    private fun readDescription(scope: Scope, uri: URI): ByteArray {
+    private fun readDescription(scope: Scope, uri: URI, serviceType: String? = null, body: String? = null): ByteArray {
         require(IgdCodec.gatewayUri(uri.toString(), scope.selected.gateway) == uri)
         val port = if (uri.port == -1) 80 else uri.port
         val target = uri.rawPath.ifEmpty { "/" } + (uri.rawQuery?.let { "?$it" } ?: "")
@@ -122,8 +132,16 @@ internal object RouterDiagnostics {
             socket.bind(InetSocketAddress(scope.selected.local, 0))
             socket.connect(InetSocketAddress(scope.selected.gateway, port), scope.timeout(deadline))
             scope.checkNetwork()
-            val request = "GET $target HTTP/1.1\r\nHost: ${scope.selected.gateway.hostAddress}:$port\r\n" +
-                "Connection: close\r\nAccept-Encoding: identity\r\n\r\n"
+            val request = if (body == null) {
+                "GET $target HTTP/1.1\r\nHost: ${scope.selected.gateway.hostAddress}:$port\r\n" +
+                    "Connection: close\r\nAccept-Encoding: identity\r\n\r\n"
+            } else {
+                require(serviceType != null && serviceType.matches(Regex("urn:schemas-upnp-org:service:WAN(IP|PPP)Connection:[12]")))
+                val length = body.toByteArray(Charsets.US_ASCII).size
+                "POST $target HTTP/1.1\r\nHost: ${scope.selected.gateway.hostAddress}:$port\r\n" +
+                    "Connection: close\r\nAccept-Encoding: identity\r\nContent-Type: text/xml; charset=utf-8\r\n" +
+                    "SOAPAction: \"${serviceType}#GetExternalIPAddress\"\r\nContent-Length: $length\r\n\r\n$body"
+            }
             socket.getOutputStream().write(request.toByteArray(Charsets.US_ASCII))
             val input = object : FilterInputStream(socket.getInputStream()) {
                 override fun read(): Int {
