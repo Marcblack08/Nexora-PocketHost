@@ -16,7 +16,7 @@ object HostingRegistry {
 
     @Synchronized
     fun start(project: SiteProject, folder: File, maxWorkers: Int = 2, maxRunningSites: Int = 1) {
-        if (servers[project.id]?.isRunning() == true) return
+        if (servers.containsKey(project.id)) return
         if (!servers.containsKey(project.id) && servers.size >= maxRunningSites.coerceAtLeast(1)) {
             errors[project.id] = "Este teléfono admite hasta $maxRunningSites sitio(s) simultáneo(s) en el perfil actual. Detén otro sitio para liberar memoria."
             listener?.invoke()
@@ -44,8 +44,8 @@ object HostingRegistry {
 
     fun stopAll() { servers.keys.toList().forEach(::stop) }
 
-    fun onServerStopped(id: String) {
-        servers.remove(id)
+    fun onServerStopped(id: String, server: LocalWebServer) {
+        servers.remove(id, server)
         listener?.invoke()
     }
 }
