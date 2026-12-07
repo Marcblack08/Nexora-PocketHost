@@ -91,6 +91,17 @@ private fun PocketHostApp() {
     var mappingBusy by remember { mutableStateOf(false) }
     var lanTarget by remember { mutableStateOf<Pair<SiteProject, LanNetwork>?>(null) }
     var lanConfirmed by remember { mutableStateOf(false) }
+    var routerConsent by remember { mutableStateOf<LanNetwork?>(null) }
+    var journalSummary by remember { mutableStateOf("Revisando registro local…") }
+    LaunchedEffect(Unit) {
+        journalSummary = withContext(Dispatchers.IO) {
+            try {
+                val records = MappingJournal.instance(context).all()
+                val unresolved = records.count { it.state != MappingState.CLOSED }
+                if (unresolved == 0) "Sin mapeos registrados pendientes." else "$unresolved mapeo(s) sin confirmar su cierre. Revisión manual del router requerida."
+            } catch (_: Exception) { "Registro no disponible: publicación pública bloqueada." }
+        }
+    }
 
     DisposableEffect(Unit) {
         val handler = Handler(Looper.getMainLooper())
@@ -258,7 +269,13 @@ private fun PocketHostApp() {
                         addresses, externalHost, projects, mappingBusy, portMappingMessage, refresh,
                         { screen = Screen.SETTINGS },
                         { portMappingMessage = "Publicación pública bloqueada por seguridad." },
-                        { portMappingMessage = "Elimina únicamente tus reglas antiguas desde el panel del router." }
+                        { portMappingMessage = "Elimina únicamente tus reglas antiguas desde el panel del router." },
+                        journalSummary,
+                        {
+                            val selected = LanSession.current(context)
+                            if (selected == null) portMappingMessage = "Conecta una Wi-Fi privada compatible, sin VPN."
+                            else routerConsent = selected
+                        }
                     )
                     Screen.STATS -> StatsScreen(projects, refresh)
                     Screen.SETTINGS -> SettingsScreen(
@@ -276,6 +293,31 @@ private fun PocketHostApp() {
                 }
                 }
             }
+        }
+
+        routerConsent?.let { selected ->
+            AlertDialog(
+                onDismissRequest = { routerConsent = null },
+                title = { Text("Consultar router (solo lectura)") },
+                text = { Text("Router: ${selected.gateway.hostAddress}. Se enviará una consulta NAT-PMP y descubrimiento SSDP a esta Wi-Fi. No se abrirán ni eliminarán reglas. La dirección WAN detectada no garantiza acceso desde Internet.") },
+                confirmButton = { TextButton(onClick = {
+                    routerConsent = null
+                    if (!mappingBusy) {
+                        mappingBusy = true
+                        portMappingMessage = "Consultando router local…"
+                        scope.launch {
+                            try {
+                                val result = withContext(Dispatchers.IO) { RouterDiagnostics.inspect(context, selected.identity) }
+                                portMappingMessage = "Router: ${result.gateway}\nUPnP: ${result.upnp}\nNAT-PMP: ${result.natPmp}\nNo se modificaron reglas."
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (_: Exception) { portMappingMessage = "Diagnóstico interrumpido o red no compatible. No se modificaron reglas." }
+                            finally { mappingBusy = false }
+                        }
+                    }
+                }) { Text("CONSULTAR") } },
+                dismissButton = { TextButton(onClick = { routerConsent = null }) { Text("CANCELAR") } },
+                containerColor = Panel
+            )
         }
 
         lanTarget?.let { (project, network) ->
@@ -609,7 +651,9 @@ private fun NetworkScreen(
     refresh: Int,
     onSettings: () -> Unit,
     onMapPort: (SiteProject) -> Unit,
-    onRemovePort: (SiteProject) -> Unit
+    onRemovePort: (SiteProject) -> Unit,
+    journalSummary: String,
+    onInspectRouter: () -> Unit
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(17.dp)) {
         HeroCard()
@@ -626,7 +670,11 @@ private fun NetworkScreen(
             }
         }
         Section("SEGURIDAD DE RED")
-        InfoCard("Privado y LAN temporal", "Inicia en modo privado o autoriza una sesión LAN de 30 minutos desde la tarjeta del proyecto. Solo se acepta IPv4 privada de la Wi-Fi autorizada. UPnP, NAT-PMP y SSDP permanecen suspendidos.")
+        InfoCard("Privado y LAN temporal", "Inicia en modo privado o autoriza una sesión LAN de 30 minutos desde la tarjeta del proyecto. Solo se acepta IPv4 privada de la Wi-Fi autorizada. La apertura de puertos sigue suspendida; puedes consultar compatibilidad sin modificar el router.")
+        Button(onClick = onInspectRouter, enabled = !mappingBusy, modifier = Modifier.fillMaxWidth()) { Text("DIAGNOSTICAR ROUTER · SOLO LECTURA") }
+        if (mappingBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        mappingMessage?.let { InfoCard("Diagnóstico", it) }
+        InfoCard("Registro de mapeos", journalSummary)
         InfoCard("Reglas anteriores", "Si abriste puertos con una versión anterior, revisa el panel de tu router y elimina únicamente las reglas de PocketHost que reconozcas. La app no puede confirmar su titularidad.")
         InfoCard("CGNAT", "La publicación directa seguirá dependiendo de tu proveedor, del firewall y de una dirección pública accesible.")
         Spacer(Modifier.height(9.dp))
