@@ -36,7 +36,17 @@ object NetworkPortMapper {
 
     private data class IgdService(val controlUrl: URL, val serviceType: String)
 
-    fun mapTcpPort(context: Context, port: Int, leaseSeconds: Int = 3600): MappingResult {
+    // Deliberately fail closed until TLS and ownership-aware lifecycle are implemented.
+    @Suppress("UNUSED_PARAMETER")
+    fun mapTcpPort(context: Context, port: Int, leaseSeconds: Int = 900): MappingResult =
+        failure("Publicación pública bloqueada por seguridad. Solo está disponible la vista local.")
+
+    @Suppress("UNUSED_PARAMETER")
+    fun removeTcpPort(context: Context, port: Int): MappingResult =
+        failure("No se puede verificar la titularidad de reglas antiguas. Revisa el panel de tu router.")
+
+    // Retained for the next phase; not reachable from the public API.
+    private fun legacyMapTcpPort(context: Context, port: Int, leaseSeconds: Int = 900): MappingResult {
         require(port in 1..65535) { "Puerto TCP no válido." }
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             ?: return failure("No se pudo acceder al servicio Wi-Fi.")
@@ -71,7 +81,7 @@ object NetworkPortMapper {
         }
     }
 
-    fun removeTcpPort(context: Context, port: Int): MappingResult {
+    private fun legacyRemoveTcpPort(context: Context, port: Int): MappingResult {
         require(port in 1..65535) { "Puerto TCP no válido." }
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             ?: return failure("No se pudo acceder al servicio Wi-Fi.")
