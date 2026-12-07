@@ -14,8 +14,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Read-only static HTTP server. It listens on all Android network interfaces so
- * devices on the LAN (and a properly routed public connection) can reach it.
+ * Read-only static HTTP server. Security phase 1 restricts it to IPv4 loopback.
+ * Network publication must not be enabled before its security gates are implemented.
  * It never executes server-side code from an imported ZIP.
  */
 class LocalWebServer(
@@ -25,6 +25,7 @@ class LocalWebServer(
     maxWorkers: Int = (Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
 ) {
     private val running = AtomicBoolean(false)
+    private val clients = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
     private val workers = ThreadPoolExecutor(
         1,
         maxWorkers.coerceIn(1, 4),
@@ -49,18 +50,21 @@ class LocalWebServer(
                 }
                 val server = ServerSocket()
                 server.reuseAddress = true
-                server.bind(InetSocketAddress("::", port), 64)
+                server.bind(InetSocketAddress("127.0.0.1", port), 64)
                 socket = server
+                if (!running.get()) { server.close(); return@Thread }
                 HostingStats.serverStarted(id)
                 onStarted()
 
                 while (running.get()) {
                     val client = server.accept()
+                    clients.add(client)
+                    if (!running.get()) { clients.remove(client); client.close(); break }
                     try {
-                        workers.execute { handle(client) }
+                        workers.execute { try { handle(client) } finally { clients.remove(client) } }
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
                         HostingStats.overloaded(id)
-                        writeBusyAndClose(client)
+                        try { writeBusyAndClose(client) } finally { clients.remove(client) }
                     }
                 }
             } catch (e: Exception) {
@@ -77,6 +81,7 @@ class LocalWebServer(
                 running.set(false)
                 try { socket?.close() } catch (_: Exception) {}
                 socket = null
+                closeClients()
                 workers.shutdownNow()
                 HostingRegistry.onServerStopped(id)
             }
@@ -245,9 +250,15 @@ class LocalWebServer(
         else -> "application/octet-stream"
     }
 
+    private fun closeClients() {
+        clients.forEach { try { it.close() } catch (_: Exception) {} }
+        clients.clear()
+    }
+
     fun stop() {
         running.set(false)
         try { socket?.close() } catch (_: Exception) {}
+        closeClients()
         workers.shutdownNow()
     }
 }
