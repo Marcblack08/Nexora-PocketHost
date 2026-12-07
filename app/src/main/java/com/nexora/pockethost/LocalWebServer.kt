@@ -38,6 +38,8 @@ class LocalWebServer(
 
     @Volatile private var socket: ServerSocket? = null
 
+    internal fun boundAddress() = socket?.localSocketAddress as? InetSocketAddress
+
     fun isRunning(): Boolean =
         running.get() && socket?.isBound == true && socket?.isClosed == false
 
@@ -83,7 +85,7 @@ class LocalWebServer(
                 socket = null
                 closeClients()
                 workers.shutdownNow()
-                HostingRegistry.onServerStopped(id)
+                HostingRegistry.onServerStopped(id, this)
             }
         }, "PocketHost-accept-$port").apply { isDaemon = true }.start()
     }
