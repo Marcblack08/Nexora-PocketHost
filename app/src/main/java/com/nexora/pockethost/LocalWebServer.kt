@@ -30,6 +30,8 @@ class LocalWebServer(
     private val expectedHost: String? = null
 ) {
     private val running = AtomicBoolean(false)
+    private val probeToken = if (expectedHost != null) java.util.UUID.randomUUID().toString() else null
+    internal fun publicationProbe(): String? = probeToken?.takeIf { isRunning() }
     private val clients = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
     private val acceptedAt = java.util.concurrent.ConcurrentHashMap<Socket, Long>()
     private val watchdog = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { task ->
@@ -185,6 +187,19 @@ class LocalWebServer(
                     return
                 }
 
+                if (decodedPath == "/_pockethost/check") {
+                    val token = publicationProbe()
+                    if (token == null || !peerAllowed(connection.inetAddress)) {
+                        sendText(output, 404, "Not Found", "Recurso no encontrado")
+                        return
+                    }
+                    val body = "PocketHost check: $token".toByteArray(Charsets.US_ASCII)
+                    val header = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+                    output.write(header.toByteArray(Charsets.US_ASCII))
+                    if (method == "GET") output.write(body)
+                    output.flush()
+                    return
+                }
                 if (decodedPath == "/_pockethost" || decodedPath.startsWith("/_pockethost/")) {
                     if (decodedPath != "/_pockethost/data" || publicData == null ||
                         !running.get() || !peerAllowed(connection.inetAddress)) {
