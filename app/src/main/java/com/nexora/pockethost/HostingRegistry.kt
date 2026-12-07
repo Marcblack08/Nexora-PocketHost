@@ -110,7 +110,7 @@ object HostingRegistry {
     fun onServerStopped(id: String, server: LocalWebServer) {
         if (servers.remove(id, server)) {
             sessions.remove(id)
-        tlsSessions.remove(id)
+            tlsSessions.remove(id)
             listener?.invoke()
         }
     }
